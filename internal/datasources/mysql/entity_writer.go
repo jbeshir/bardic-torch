@@ -20,8 +20,8 @@ var errUnknownLink = errors.New("link has no links row")
 // errUnknownDocument is returned for a document that is not one of the domain document types.
 var errUnknownDocument = errors.New("not a catalogue document")
 
-// The functions below write documents into their entity rows and child rows, for approval. They leave
-// a transaction to roll back if they fail.
+// The functions below write documents into their entity rows and child rows, for the import and for approval. They
+// leave a transaction to roll back if they fail.
 
 // position returns a list index as the type of the position columns.
 func position(k int) (uint16, error) {
@@ -30,6 +30,18 @@ func position(k int) (uint16, error) {
 	}
 
 	return uint16(k), nil
+}
+
+// legacyPageID returns a legacy page's ID as the type of the legacy_wiki_pageid columns, NULL for none.
+func legacyPageID(p *domain.LegacyPage) (sql.NullInt32, error) {
+	if p == nil || p.PageID == nil {
+		return sql.NullInt32{}, nil
+	}
+	if *p.PageID > math.MaxInt32 {
+		return sql.NullInt32{}, fmt.Errorf("legacy page ID [%d]: %w", *p.PageID, errOutOfRange)
+	}
+
+	return sql.NullInt32{Int32: int32(*p.PageID), Valid: true}, nil
 }
 
 // legacyTitle returns a legacy page's title, NULL for none.
@@ -68,22 +80,28 @@ func nullInt16(n *int16) sql.NullInt16 {
 
 // entityRow is what an entity row holds besides its document.
 type entityRow struct {
-	// id is NULL for a new auto-increment one.
+	// id is the imported ID, or NULL for a new auto-increment one.
 	id         sql.NullInt64
 	slug       string
 	sortKey    string
 	revisionID int64
 	legacy     *domain.LegacyPage
+	// hadInlineLyrics is the piece's legacy_had_inline_lyrics.
+	hadInlineLyrics bool
 }
 
 func insertTerm(
 	ctx context.Context, q *queries.Queries, row entityRow, d domain.TermDocument,
 ) (int64, error) {
+	legacyID, err := legacyPageID(row.legacy)
+	if err != nil {
+		return 0, err
+	}
 	p := queries.InsertTermParams{ID: row.id, Facet: d.Facet, Name: d.Name,
 		DisplayName: d.DisplayName, Slug: row.slug, ParentID: nullableID(d.ParentID),
 		RelatedAffiliationID: nullableID(d.RelatedAffiliationID), DescriptionMd: nullString(d.DescriptionMD),
 		Position: d.Position, CurrentRevisionID: someID(row.revisionID),
-		LegacyTitle: legacyTitle(row.legacy)}
+		LegacyWikiPageid: legacyID, LegacyTitle: legacyTitle(row.legacy)}
 
 	id, err := q.InsertTerm(ctx, p)
 	if err != nil {
@@ -127,8 +145,12 @@ func insertCollection(
 func insertEvent(
 	ctx context.Context, q *queries.Queries, row entityRow, d domain.EventDocument,
 ) (int64, error) {
+	legacyID, err := legacyPageID(row.legacy)
+	if err != nil {
+		return 0, err
+	}
 	p := queries.InsertEventParams{ID: row.id, Slug: row.slug, Name: d.Name, CurrentRevisionID: someID(row.revisionID),
-		LegacyTitle: legacyTitle(row.legacy)}
+		LegacyWikiPageid: legacyID, LegacyTitle: legacyTitle(row.legacy)}
 
 	id, err := q.InsertEvent(ctx, p)
 	if err != nil {
@@ -141,12 +163,16 @@ func insertEvent(
 func insertPerson(
 	ctx context.Context, q *queries.Queries, row entityRow, d domain.PersonDocument,
 ) (int64, error) {
+	legacyID, err := legacyPageID(row.legacy)
+	if err != nil {
+		return 0, err
+	}
 	p := queries.InsertPersonParams{ID: row.id, Slug: row.slug, Name: d.Name, SortName: row.sortKey,
 		SortLetter: domain.SortLetter(row.sortKey), Kind: d.Kind,
 		Status: d.Status, NotesMd: nullString(d.NotesMD),
 		LicensingNotesMd: nullString(d.LicensingNotesMD), LicensingStatus: d.LicensingStatus,
 		IsStub: d.IsStub, CurrentRevisionID: someID(row.revisionID),
-		LegacyTitle: legacyTitle(row.legacy)}
+		LegacyWikiPageid: legacyID, LegacyTitle: legacyTitle(row.legacy)}
 
 	id, err := q.InsertPerson(ctx, p)
 	if err != nil {
@@ -187,14 +213,19 @@ func insertPersonChildren(
 func insertPiece(
 	ctx context.Context, q *queries.Queries, row entityRow, d domain.PieceDocument,
 ) (int64, error) {
+	legacyID, err := legacyPageID(row.legacy)
+	if err != nil {
+		return 0, err
+	}
 	p := queries.InsertPieceParams{ID: row.id, Slug: row.slug, Title: d.Title, SortTitle: row.sortKey,
 		SortLetter: domain.SortLetter(row.sortKey), Kind: d.Kind,
 		ConservationStatus: d.ConservationStatus, IsStub: d.IsStub,
 		NotesMd: nullString(d.NotesMD), VersionNotesMd: nullString(d.VersionNotesMD),
-		LicensingNotesMd:  nullString(d.LicensingNotesMD),
-		LicensingStatus:   d.LicensingStatus,
-		CurrentRevisionID: someID(row.revisionID),
-		LegacyTitle:       legacyTitle(row.legacy)}
+		LicensingNotesMd:      nullString(d.LicensingNotesMD),
+		LicensingStatus:       d.LicensingStatus,
+		LegacyHadInlineLyrics: row.hadInlineLyrics,
+		CurrentRevisionID:     someID(row.revisionID),
+		LegacyWikiPageid:      legacyID, LegacyTitle: legacyTitle(row.legacy)}
 
 	id, err := q.InsertPiece(ctx, p)
 	if err != nil {
