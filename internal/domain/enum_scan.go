@@ -83,4 +83,10 @@ func (l *Liveness) Scan(src any) error { return scanEnum(l, src) }
 func (l *LinkRole) Scan(src any) error { return scanEnum(l, src) }
 
 // Scan implements sql.Scanner.
+func (c *ContactKind) Scan(src any) error { return scanEnum(c, src) }
+
+// Scan implements sql.Scanner.
+func (r *ReportStatus) Scan(src any) error { return scanEnum(r, src) }
+
+// Scan implements sql.Scanner.
 func (l *Letter) Scan(src any) error { return scanEnum(l, src) }

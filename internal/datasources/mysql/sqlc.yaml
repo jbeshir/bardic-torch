@@ -16,6 +16,10 @@ sql:
           # a column is its table and name. One that a LEFT JOIN, sqlc.narg or the column makes nullable is a pointer.
           - db_type: "collections_kind"
             go_type: {import: "github.com/jbeshir/bardic-torch/internal/domain", type: "CollectionKind"}
+          - db_type: "contact_requests_kind"
+            go_type: {import: "github.com/jbeshir/bardic-torch/internal/domain", type: "ContactKind"}
+          - db_type: "contact_requests_status"
+            go_type: {import: "github.com/jbeshir/bardic-torch/internal/domain", type: "ReportStatus"}
           - db_type: "link_attachments_role"
             go_type: {import: "github.com/jbeshir/bardic-torch/internal/domain", type: "LinkRole"}
           - db_type: "links_liveness"

@@ -1056,12 +1056,12 @@ type Collection struct {
 
 type ContactRequest struct {
 	ID               int64
-	Kind             ContactRequestsKind
+	Kind             domain.ContactKind
 	Name             sql.NullString
 	Email            sql.NullString
 	Message          sql.NullString
 	Url              sql.NullString
-	Status           ContactRequestsStatus
+	Status           domain.ReportStatus
 	CreatedAt        time.Time
 	ResolvedByUserID sql.NullString
 	ResolvedAt       sql.NullTime
