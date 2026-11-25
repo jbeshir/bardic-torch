@@ -69,11 +69,12 @@ func (ns NullCollectionsKind) Value() (driver.Value, error) {
 type ContactRequestsKind string
 
 const (
-	ContactRequestsKindTakedown   ContactRequestsKind = "takedown"
-	ContactRequestsKindOptOut     ContactRequestsKind = "opt_out"
-	ContactRequestsKindCorrection ContactRequestsKind = "correction"
-	ContactRequestsKindLinkReport ContactRequestsKind = "link_report"
-	ContactRequestsKindGeneral    ContactRequestsKind = "general"
+	ContactRequestsKindTakedown    ContactRequestsKind = "takedown"
+	ContactRequestsKindOptOut      ContactRequestsKind = "opt_out"
+	ContactRequestsKindCorrection  ContactRequestsKind = "correction"
+	ContactRequestsKindLinkReport  ContactRequestsKind = "link_report"
+	ContactRequestsKindGeneral     ContactRequestsKind = "general"
+	ContactRequestsKindDataRemoval ContactRequestsKind = "data_removal"
 )
 
 func (e *ContactRequestsKind) Scan(src interface{}) error {

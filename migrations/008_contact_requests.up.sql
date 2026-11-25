@@ -1,6 +1,6 @@
 CREATE TABLE `contact_requests` (
     `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-    `kind` ENUM('takedown', 'opt_out', 'correction', 'link_report', 'general') NOT NULL,
+    `kind` ENUM('takedown', 'opt_out', 'correction', 'link_report', 'general', 'data_removal') NOT NULL,
     `name` VARCHAR(255) NULL,
     `email` VARCHAR(254) NULL,
     `message` TEXT NULL,
