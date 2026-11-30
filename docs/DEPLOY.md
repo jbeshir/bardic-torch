@@ -536,5 +536,6 @@ moderator, demote them first as above, then block them through `PUT /v1/users/{u
 `app.json` has a dokku `cron` entry that runs `/app/check-links` monthly, at 03:17 on the 1st
 (`dokku cron:list bardic-torch-api` shows it; dokku reads it on each deploy). A run checks every visible link not
 checked in the last 25 days, one request per host per second, and asks the Wayback Machine for a copy of those
-without one that it has not asked about in the last 25 days. It stops after 60 minutes, as a safety net, and logs
+without one that it has not asked about in the last 25 days. It stops after 60 minutes, as a safety net, with
+what it finished recorded: checks may take the first 30 minutes, and archive lookups have the rest. It logs
 links by ID, never by URL. To run it by hand: `dokku run bardic-torch-api /app/check-links`.

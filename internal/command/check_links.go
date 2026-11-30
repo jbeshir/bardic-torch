@@ -39,13 +39,25 @@ type CheckLinks struct {
 func (c *CheckLinks) Execute(ctx context.Context, req CheckLinksRequest) (Empty, error) {
 	work, stop := context.WithTimeout(ctx, req.MaxDuration)
 	defer stop()
+	// Checks may take the first half of the run, so a backlog of them cannot starve the archive lookups, which
+	// have the rest.
+	checking, stopChecking := context.WithTimeout(work, req.MaxDuration/2)
+	defer stopChecking()
 
-	if err := c.checkDue(work); err != nil {
+	// An error once a phase's time has run out is the run stopping, not failing: what it finished is recorded.
+	// A run cancelled from outside, as by SIGTERM, still fails.
+	if err := c.checkDue(checking); err != nil && !timedOut(ctx, checking) {
+		return Empty{}, err
+	}
+	if err := c.lookUpArchives(work); err != nil && !timedOut(ctx, work) {
 		return Empty{}, err
 	}
 
-	return Empty{}, c.lookUpArchives(work)
+	return Empty{}, nil
 }
+
+// timedOut reports whether phase, derived from ctx, has reached its own time limit while ctx goes on.
+func timedOut(ctx, phase context.Context) bool { return ended(phase) && !ended(ctx) }
 
 // checkDue checks the links due and records each result, until they are done or ctx ends.
 func (c *CheckLinks) checkDue(ctx context.Context) error {

@@ -218,9 +218,10 @@ One `Validate` per document type, shared with the importer (widths, NFC, control
 and facet rules, trees without cycles, unique term names in a facet), answering 422 with a path and code per
 problem.
 
-- **Licensing sources** (R-12), for moderators too: changing the licensing notes or setting a known licensing
-  status needs a `licensing_source` link. Nothing else needs a source or a summary: a conservation change is
-  recorded in the revision history with the revision's summary as the reason, even if it is empty.
+- **Licensing sources** (R-12), on pieces and persons, for moderators too: changing the licensing notes or
+  setting a known licensing status needs a `licensing_source` link. Nothing else needs a source or a summary: a
+  conservation change is recorded in the revision history with the revision's summary as the reason, even if it
+  is empty.
 - **Duplicate warning on create** (R-17): titles, names and aliases folded by `domain.DuplicateKey` (case,
   apostrophes, accents) are compared with public entities. A match needs `acknowledge_duplicates` (409
   `possible_duplicate` otherwise) and is shown to the moderator. A match on a "prefers no page" person blocks a
@@ -277,7 +278,8 @@ Monthly, from dokku cron:
 - **Internal-address guard:** http(s) on ports 80 and 443 only, no credentials, and only global unicast addresses
   outside the special-purpose ranges, checked on every redirect and on the address dialled. A refused link is
   `blocked`.
-- Stops after 60 minutes, as a safety net, and logs links by ID, never by URL.
+- Stops after 60 minutes, as a safety net, with what it finished recorded. Checks may take the first 30 minutes,
+  and archive lookups have the rest. Logs links by ID, never by URL.
 
 ## 6. API surface
 
