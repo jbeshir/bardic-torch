@@ -5,22 +5,45 @@ import (
 	"strings"
 )
 
-// ValidatePieceSources returns the problems of a revision's licensing fields (R-12), compared with old, the
-// current document (nil for a new piece, compared with no licensing information): changed licensing notes, or a
-// licensing status changed to known, needs a link with role licensing_source.
-// The importer does not run it.
-func ValidatePieceSources(old *PieceDocument, doc PieceDocument) []Problem {
-	prev := PieceDocument{LicensingStatus: LicensingStatusUnknown}
-	if old != nil {
-		prev = *old
-	}
-	sourced := slices.ContainsFunc(doc.Links, func(l DocPieceLink) bool {
+// licensing is what the licensing-source rule (R-12) reads from a document.
+type licensing struct {
+	status LicensingStatus
+	notes  *string
+	// sourced is whether a link has role licensing_source.
+	sourced bool
+}
+
+// licensedDocument is a document with licensing fields: a piece or a person.
+type licensedDocument interface {
+	licensing() licensing
+}
+
+func (d PieceDocument) licensing() licensing {
+	return licensing{d.LicensingStatus, d.LicensingNotesMD, slices.ContainsFunc(d.Links, func(l DocPieceLink) bool {
 		return slices.Contains(l.Roles, LinkRoleLicensingSource)
-	})
+	})}
+}
+
+func (d PersonDocument) licensing() licensing {
+	return licensing{d.LicensingStatus, d.LicensingNotesMD, slices.ContainsFunc(d.Links, func(l DocPersonLink) bool {
+		return slices.Contains(l.Roles, LinkRoleLicensingSource)
+	})}
+}
+
+// ValidateSources returns the problems of a piece or person revision's licensing fields (R-12), compared with old,
+// the current document (nil for a new entity, compared with no licensing information): changed licensing notes,
+// or a licensing status changed to known, needs a link with role licensing_source.
+// The importer does not run it.
+func ValidateSources[D licensedDocument](old *D, doc D) []Problem {
+	prev := licensing{status: LicensingStatusUnknown}
+	if old != nil {
+		prev = (*old).licensing()
+	}
+	cur := doc.licensing()
 	var p problems
-	p.check(sourced || blank(doc.LicensingNotesMD) || equalPointers(doc.LicensingNotesMD, prev.LicensingNotesMD),
+	p.check(cur.sourced || blank(cur.notes) || equalPointers(cur.notes, prev.notes),
 		"licensing_notes_md", ProblemSourceRequired)
-	p.check(sourced || doc.LicensingStatus != LicensingStatusKnown || prev.LicensingStatus == LicensingStatusKnown,
+	p.check(cur.sourced || cur.status != LicensingStatusKnown || prev.status == LicensingStatusKnown,
 		"licensing_status", ProblemSourceRequired)
 
 	return p
