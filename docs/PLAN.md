@@ -277,7 +277,8 @@ Monthly, from dokku cron:
 - **Internal-address guard:** http(s) on ports 80 and 443 only, no credentials, and only global unicast addresses
   outside the special-purpose ranges, checked on every redirect and on the address dialled. A refused link is
   `blocked`.
-- Stops after 60 minutes, as a safety net, and logs links by ID, never by URL.
+- Stops after 60 minutes, as a safety net, with what it finished recorded. Checks may take the first 30 minutes,
+  and archive lookups have the rest. Logs links by ID, never by URL.
 
 ## 6. API surface
 
