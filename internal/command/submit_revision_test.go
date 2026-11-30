@@ -61,3 +61,19 @@ func TestSubmitRevision_NewPersonMatchingNoPagePerson(t *testing.T) {
 	assert.Equal(t, []domain.Problem{{Path: "name", Code: domain.ProblemPrefersNoPage}}, invalid.Problems)
 	assert.Nil(t, repo.Submitted)
 }
+
+// TestSubmitRevision_PersonLicensingNeedsSource checks that the licensing-source rule (R-12) covers persons too.
+func TestSubmitRevision_PersonLicensingNeedsSource(t *testing.T) {
+	t.Parallel()
+
+	repo := &fakerepo.Repo{}
+	err := submit(t, repo, SubmitRevisionRequest{User: submitter,
+		Document: domain.EditorPersonDocument{SchemaVersion: domain.DocumentSchemaVersion, Name: "Wren",
+			Kind: domain.PersonKindCommunityBard, Status: domain.PersonStatusActive,
+			LicensingStatus: domain.LicensingStatusKnown}})
+
+	var invalid *datasources.ValidationError
+	require.ErrorAs(t, err, &invalid)
+	assert.Equal(t, []domain.Problem{{Path: "licensing_status", Code: domain.ProblemSourceRequired}}, invalid.Problems)
+	assert.Nil(t, repo.Submitted)
+}
