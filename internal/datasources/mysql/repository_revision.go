@@ -335,19 +335,14 @@ func loadEntityView[D domain.Document, E, S any](
 	if err != nil {
 		return view, err
 	}
-	var refs domain.SnapshotReferences
-	for _, d := range docs {
-		if d != nil {
-			kind.addReferences(d.doc, &refs)
-		}
-	}
-	vis, err := loadVisibility(ctx, q, refs)
+	vis, err := loadDocumentsVisibility(ctx, q, docs, kind)
 	if err != nil {
 		return view, err
 	}
 	if view.RevisionSummary, err = loadRevisionSummary(ctx, q, row); err != nil {
 		return view, err
 	}
+	view.Status, view.ReviewNote, view.ReviewedAt = row.Status, stringPtr(row.ReviewNote), timePtr(row.ReviewedAt)
 	if view.Snapshot, err = kind.view(docs[0].doc, vis); err != nil {
 		return view, fmt.Errorf("snapshot: %w", err)
 	}
@@ -357,8 +352,26 @@ func loadEntityView[D domain.Document, E, S any](
 	if view.Current, err = documentView(docs[2], kind, vis); err != nil {
 		return view, err
 	}
+	if moderator {
+		view.AuthorUserID = stringPtr(row.AuthorUserID)
+		view.PossibleDuplicates, err = loadNewEntityDuplicates(ctx, q, row, docs[0].doc)
+	}
 
-	return view, nil
+	return view, err
+}
+
+// loadDocumentsVisibility loads the visibility of what any of a revision's documents references.
+func loadDocumentsVisibility[D domain.Document, S any](
+	ctx context.Context, q *queries.Queries, docs [3]*revisionDocument[D], kind snapshotKind[D, S],
+) (domain.SnapshotVisibility, error) {
+	var refs domain.SnapshotReferences
+	for _, d := range docs {
+		if d != nil {
+			kind.addReferences(d.doc, &refs)
+		}
+	}
+
+	return loadVisibility(ctx, q, refs)
 }
 
 func loadRevisionSummary(
@@ -370,6 +383,18 @@ func loadRevisionSummary(
 	}
 
 	return revisionSummary(contributors, row.ID, row.Source, row.Summary, row.CreatedAt, row.AuthorDisplayName), nil
+}
+
+// loadNewEntityDuplicates returns the public entities a pending revision of a new entity may duplicate, and nil for
+// any other revision.
+func loadNewEntityDuplicates[D domain.Document](
+	ctx context.Context, q *queries.Queries, row queries.GetRevisionRow, doc D,
+) ([]domain.DuplicateCandidate, error) {
+	if row.EntityID.Valid || row.Status != domain.RevisionStatusPending {
+		return nil, nil
+	}
+
+	return loadPossibleDuplicates(ctx, q, row.EntityType, document(doc))
 }
 
 // loadRevisionDocuments returns a revision's document, its base's (nil for none) and, for a moderator when the
