@@ -29,6 +29,8 @@ integration tests and the image build on every push and pull request.
   `go install` or `@latest`. To upgrade a tool, `go get -tool <module>@<version>` and check that `go get` did
   not downgrade another tool's dependencies.
 - After changing `queries.sql`, run `make generate` (sqlc); never edit generated code.
+- Write queries in sqlc. Use go-sqlbuilder only where the joins, filters or sorting vary by request in ways sqlc
+  cannot express; its expressions are constants, and every value goes through the builder.
 
 Additionally, perform the following manual checks:
 

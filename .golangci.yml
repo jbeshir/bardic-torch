@@ -60,5 +60,9 @@ linters:
         - lll
         path: ".*_test\\.go$"
   settings:
+    recvcheck:
+      exclusions:
+        # Scan needs a pointer receiver, on types whose other methods take values.
+        - "*.Scan"
     gocyclo:
       min-complexity: 12
