@@ -122,7 +122,7 @@ func TestCollectionDocument_Validate(t *testing.T) {
 		doc.Validate(validationContext(1)))
 }
 
-func TestValidatePieceSources(t *testing.T) {
+func TestValidateSources(t *testing.T) {
 	unsourced := fullPieceDocument()
 	unsourced.Links[0].Roles = []domain.LinkRole{domain.LinkRoleLyrics}
 	sourced := fullPieceDocument()
@@ -130,16 +130,28 @@ func TestValidatePieceSources(t *testing.T) {
 
 	assert.ElementsMatch(t, []domain.Problem{problem("licensing_notes_md", "source_required"),
 		problem("licensing_status", "source_required")},
-		domain.ValidatePieceSources(nil, unsourced))
-	assert.Empty(t, domain.ValidatePieceSources(nil, sourced))
-	assert.Empty(t, domain.ValidatePieceSources(&unsourced, unsourced), "unchanged fields need nothing")
+		domain.ValidateSources(nil, unsourced))
+	assert.Empty(t, domain.ValidateSources(nil, sourced))
+	assert.Empty(t, domain.ValidateSources(&unsourced, unsourced), "unchanged fields need nothing")
 
 	// Only licensing needs a source: a conservation change needs neither a source nor a summary.
 	changed := unsourced
 	changed.LicensingNotesMD = ptr("Public domain.")
 	changed.ConservationStatus = domain.ConservationStatusLowRisk
 	assert.Equal(t, []domain.Problem{problem("licensing_notes_md", "source_required")},
-		domain.ValidatePieceSources(&unsourced, changed))
+		domain.ValidateSources(&unsourced, changed))
+}
+
+func TestValidateSourcesPerson(t *testing.T) {
+	unsourced := fullPersonDocument()
+	sourced := fullPersonDocument()
+	sourced.Links[0].Roles = []domain.LinkRole{domain.LinkRoleLicensingSource}
+
+	assert.ElementsMatch(t, []domain.Problem{problem("licensing_notes_md", "source_required"),
+		problem("licensing_status", "source_required")},
+		domain.ValidateSources(nil, unsourced))
+	assert.Empty(t, domain.ValidateSources(nil, sourced))
+	assert.Empty(t, domain.ValidateSources(&unsourced, unsourced), "unchanged fields need nothing")
 }
 
 func problem(path string, code domain.ProblemCode) domain.Problem {

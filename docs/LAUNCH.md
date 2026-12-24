@@ -19,8 +19,10 @@ catalogue: undo test changes as the click-through says.
 1. **[Owner]** A Cloudflare account on the **Workers Free** plan; the zone can stay Free too (FE §2 "Plan"). CPU time
    counts only while the Worker's code runs (waiting on the API, Auth0 or Turnstile doesn't), and the heavy work is
    in the API; the limit to watch is 10 ms of CPU time per request. During the click-through on preview, check the
-   Worker's CPU time in its metrics (a busy piece page, a bard page, `/search`), and move to Workers Paid only if
-   it nears 10 ms or requests fail with exceeded-CPU errors. The Free plan also caps the account at 100,000
+   Worker's CPU time in its metrics (a busy piece page, a bard page, `/search`, and the editor and its Preview
+   for the bard with the most links and performances), and move to Workers Paid only if it nears 10 ms or
+   requests fail with exceeded-CPU errors. The bard editor is the heaviest page to render: it renders a full
+   dropdown on every row, about 5,700 options for a busy bard. The Free plan also caps the account at 100,000
    requests a day, both Workers together; watch the daily count there too.
 2. **[Owner]** Access to the registrar for `bardictorch.org`, so its nameservers can move to Cloudflare.
 3. **[Owner]** Admin on both GitHub repositories (branch protection, Workers Builds' GitHub app).

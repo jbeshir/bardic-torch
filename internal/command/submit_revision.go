@@ -137,21 +137,29 @@ func convert[E editorDocument[D], D storedDocument](
 	return entityType, doc, problems, nil
 }
 
-// sourceProblems returns the licensing-source problems of a piece document, compared with its base's document.
-// Other documents have none.
+// sourceProblems returns the licensing-source problems of a piece or person document, compared with its base's
+// document. Other documents have none.
 func sourceProblems(doc storedDocument, base *datasources.RevisionBase) []domain.Problem {
-	d, ok := doc.(domain.PieceDocument)
-	if !ok {
-		return nil
-	}
-	var old *domain.PieceDocument
-	if base != nil {
-		if o, ok := base.Document.(domain.PieceDocument); ok {
-			old = &o
-		}
+	switch d := doc.(type) {
+	case domain.PieceDocument:
+		return domain.ValidateSources(baseDocument[domain.PieceDocument](base), d)
+	case domain.PersonDocument:
+		return domain.ValidateSources(baseDocument[domain.PersonDocument](base), d)
 	}
 
-	return domain.ValidatePieceSources(old, d)
+	return nil
+}
+
+// baseDocument returns base's document if there is a base and its document is a D, and nil otherwise.
+func baseDocument[D storedDocument](base *datasources.RevisionBase) *D {
+	if base == nil {
+		return nil
+	}
+	if d, ok := base.Document.(D); ok {
+		return &d
+	}
+
+	return nil
 }
 
 // checkDuplicates returns a *DuplicateError if a new entity's document matches public entities of its type
