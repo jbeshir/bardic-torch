@@ -2,31 +2,24 @@ package mysql
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"fmt"
 
-	"github.com/jbeshir/bardic-torch/internal/datasources"
 	"github.com/jbeshir/bardic-torch/internal/datasources/mysql/queries"
 	"github.com/jbeshir/bardic-torch/internal/domain"
 )
 
 // ListPublicEvents lists page of the public events, by name and ID, with how many there are in all.
 func (r *Repository) ListPublicEvents(ctx context.Context, page domain.Page) (domain.EventList, error) {
-	var list domain.EventList
-	err := r.readOnly(ctx, func(c *catalogueReader) error {
-		rows := fetch(ctx, c, "events", c.q.ListPublicEvents,
-			queries.ListPublicEventsParams{Limit: page.Limit, Offset: page.Offset})
-		events := make([]domain.EventSummary, 0, len(rows))
+	list := domain.EventList{Events: []domain.EventSummary{}}
+	err := r.readOnly(ctx, func(q *queries.Queries) error {
+		rows, err := q.ListPublicEvents(ctx, queries.ListPublicEventsParams{Limit: page.Limit, Offset: page.Offset})
+		if err != nil {
+			return fmt.Errorf("fetching events: %w", err)
+		}
 		for _, row := range rows {
-			events = append(events, domain.EventSummary(row))
+			list.Events = append(list.Events, domain.EventSummary(row))
 		}
-		list.Events = events
-		if c.err != nil {
-			return c.err
-		}
-		var err error
-		if list.Total, err = c.q.CountPublicEvents(ctx); err != nil {
+		if list.Total, err = q.CountPublicEvents(ctx); err != nil {
 			return fmt.Errorf("counting public events: %w", err)
 		}
 		return nil
@@ -42,9 +35,10 @@ func (r *Repository) ListPublicEvents(ctx context.Context, page domain.Page) (do
 // datasources.ErrNotFound if no public event has the slug.
 func (r *Repository) GetPublicEvent(ctx context.Context, slug string) (domain.Event, error) {
 	var event domain.Event
-	err := r.readOnly(ctx, func(c *catalogueReader) error {
-		event = c.event(ctx, slug)
-		return c.err
+	err := r.readOnly(ctx, func(q *queries.Queries) error {
+		var err error
+		event, err = loadEvent(ctx, q, slug)
+		return err
 	})
 	if err != nil {
 		return domain.Event{}, fmt.Errorf("getting public event [%s]: %w", slug, err)
@@ -53,31 +47,35 @@ func (r *Repository) GetPublicEvent(ctx context.Context, slug string) (domain.Ev
 	return event, nil
 }
 
-func (c *catalogueReader) event(ctx context.Context, slug string) domain.Event {
-	row, err := c.q.GetPublicEvent(ctx, slug)
-	if errors.Is(err, sql.ErrNoRows) {
-		c.fail(datasources.ErrNotFound)
-		return domain.Event{}
-	}
+func loadEvent(ctx context.Context, q *queries.Queries, slug string) (domain.Event, error) {
+	row, err := q.GetPublicEvent(ctx, slug)
 	if err != nil {
-		c.fail(fmt.Errorf("fetching event: %w", err))
-		return domain.Event{}
+		return domain.Event{}, lookupError("event", err)
 	}
-	key := c.nullID(row.ID)
 
-	return domain.Event{
+	event := domain.Event{
 		EventSummary: domain.EventSummary{Slug: row.Slug, Name: row.Name},
 		UpdatedAt:    row.UpdatedAt,
-		Performances: c.eventPerformances(ctx, fetch(ctx, c, "performances", c.q.ListPublicEventPerformances,
-			queries.ListPublicEventPerformancesParams{EventID: key, Limit: domain.MaxNestedListItems})),
-		PerformancesTotal: fetch(ctx, c, "performance count", c.q.CountPublicEventPerformances, key),
 	}
+	if event.Performances, err = loadEventPerformances(ctx, q, row.ID); err != nil {
+		return domain.Event{}, err
+	}
+	if event.PerformancesTotal, err = q.CountPublicEventPerformances(ctx, someID(row.ID)); err != nil {
+		return domain.Event{}, fmt.Errorf("fetching performance count: %w", err)
+	}
+
+	return event, nil
 }
 
-func (c *catalogueReader) eventPerformances(
-	ctx context.Context, rows []queries.ListPublicEventPerformancesRow,
-) []domain.EventPerformance {
-	ids := make([]uint64, 0, len(rows))
+func loadEventPerformances(
+	ctx context.Context, q *queries.Queries, eventID int64,
+) ([]domain.EventPerformance, error) {
+	rows, err := q.ListPublicEventPerformances(ctx, queries.ListPublicEventPerformancesParams{
+		EventID: someID(eventID), Limit: domain.MaxNestedListItems})
+	if err != nil {
+		return nil, fmt.Errorf("fetching performances: %w", err)
+	}
+	ids := make([]int64, 0, len(rows))
 	var slugs []string
 	for _, row := range rows {
 		ids = append(ids, row.ID)
@@ -85,26 +83,26 @@ func (c *catalogueReader) eventPerformances(
 			slugs = append(slugs, row.PieceSlug.String)
 		}
 	}
-	creditNames := c.creditNames(ctx, slugs)
-	performers := c.performers(ctx, ids)
+	creditNames, err := loadCreditNames(ctx, q, slugs)
+	if err != nil {
+		return nil, err
+	}
+	performers, err := loadPerformers(ctx, q, ids)
+	if err != nil {
+		return nil, err
+	}
 
-	performances := make([]domain.EventPerformance, 0, len(rows))
-	for _, row := range rows {
-		performance := domain.EventPerformance{
+	return convertRows(rows, func(row queries.ListPublicEventPerformancesRow) (domain.EventPerformance, error) {
+		piece, err := optionalPieceSummary(creditNames, row.PieceSlug, row.PieceTitle, row.PieceKind,
+			row.PieceConservationStatus, row.PieceIsStub)
+		return domain.EventPerformance{
 			Link: domain.PerformanceLink{
 				URL: row.Url, Title: stringPtr(row.Title), Platform: stringPtr(row.Platform),
 			},
+			Piece:               piece,
 			Year:                int16Ptr(row.Year),
 			Performers:          performers[row.ID],
 			DescriptionVerbatim: row.DescriptionVerbatim,
-		}
-		if row.PieceSlug.Valid {
-			piece := c.pieceSummary(creditNames, row.PieceSlug.String, row.PieceTitle.String, row.PieceKind.PiecesKind,
-				row.PieceConservationStatus.PiecesConservationStatus, row.PieceIsStub.Bool)
-			performance.Piece = &piece
-		}
-		performances = append(performances, performance)
-	}
-
-	return performances
+		}, err
+	})
 }

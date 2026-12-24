@@ -12,20 +12,14 @@ import (
 func TestEnumOf(t *testing.T) {
 	t.Parallel()
 
-	c := &catalogueReader{}
-	assert.Equal(t, domain.FacetMood, enumOf[domain.Facet](c, queries.TermsFacetMood))
-	require.NoError(t, c.err)
+	facet, err := enumOf[domain.Facet](queries.TermsFacetMood)
+	require.NoError(t, err)
+	assert.Equal(t, domain.FacetMood, facet)
 
-	// A column converted to the wrong domain type fails the read, though the value is a valid one of the column.
-	c = &catalogueReader{}
-	enumOf[domain.PieceKind](c, queries.TermsFacetMood)
-	require.ErrorIs(t, c.err, domain.ErrUnknownEnumValue)
+	// A column converted to the wrong domain type is an error, though the value is a valid one of the column.
+	_, err = enumOf[domain.PieceKind](queries.TermsFacetMood)
+	require.ErrorIs(t, err, domain.ErrUnknownEnumValue)
 
-	c = &catalogueReader{}
-	enumOf[domain.PieceKind](c, queries.PiecesKind("ballad"))
-	require.ErrorIs(t, c.err, domain.ErrUnknownEnumValue)
-
-	c = &catalogueReader{}
-	assert.Nil(t, nullEnumOf[domain.LinkPlaceType](c, queries.LinksPlaceType(""), false))
-	require.NoError(t, c.err)
+	_, err = enumOf[domain.PieceKind](queries.PiecesKind("ballad"))
+	require.ErrorIs(t, err, domain.ErrUnknownEnumValue)
 }

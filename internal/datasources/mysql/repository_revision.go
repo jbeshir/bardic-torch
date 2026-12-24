@@ -21,13 +21,13 @@ func (r *Repository) ListPublicHistory(
 	ctx context.Context, entityType domain.SlugEntityType, slug string, page domain.Page,
 ) (domain.RevisionHistory, error) {
 	var history domain.RevisionHistory
-	err := r.readOnly(ctx, func(c *catalogueReader) error {
-		id, err := c.publicEntityID(ctx, entityType, slug)
+	err := r.readOnly(ctx, func(q *queries.Queries) error {
+		id, err := publicEntityID(ctx, q, entityType, slug)
 		if err != nil {
 			return err
 		}
-		history = c.history(ctx, queries.RevisionsEntityType(entityType.EntityType()), id, page)
-		return c.err
+		history, err = loadHistory(ctx, q, queries.RevisionsEntityType(entityType.EntityType()), id, page)
+		return err
 	})
 	if err != nil {
 		return domain.RevisionHistory{}, fmt.Errorf("listing public history of %s [%s]: %w", entityType, slug, err)
@@ -41,20 +41,14 @@ func (r *Repository) ListPublicHistory(
 func (r *Repository) ListPublicCollectionHistory(
 	ctx context.Context, id int64, page domain.Page,
 ) (domain.RevisionHistory, error) {
-	if id < 1 {
-		return domain.RevisionHistory{}, fmt.Errorf("listing public history of collection [%d]: %w", id,
-			datasources.ErrNotFound)
-	}
-	key := uint64(id)
-
 	var history domain.RevisionHistory
-	err := r.readOnly(ctx, func(c *catalogueReader) error {
-		found, err := c.q.GetPublicCollectionID(ctx, key)
-		if err != nil {
+	err := r.readOnly(ctx, func(q *queries.Queries) error {
+		if _, err := q.GetPublicCollectionID(ctx, id); err != nil {
 			return lookupError("collection", err)
 		}
-		history = c.history(ctx, queries.RevisionsEntityTypeCollection, found, page)
-		return c.err
+		var err error
+		history, err = loadHistory(ctx, q, queries.RevisionsEntityTypeCollection, id, page)
+		return err
 	})
 	if err != nil {
 		return domain.RevisionHistory{}, fmt.Errorf("listing public history of collection [%d]: %w", id, err)
@@ -63,29 +57,20 @@ func (r *Repository) ListPublicCollectionHistory(
 	return history, nil
 }
 
-// lookupError returns datasources.ErrNotFound for no rows, and err described otherwise.
-func lookupError(what string, err error) error {
-	if errors.Is(err, sql.ErrNoRows) {
-		return datasources.ErrNotFound
-	}
-
-	return fmt.Errorf("fetching %s: %w", what, err)
-}
-
 // publicEntityID returns the ID of the public entity of entityType with slug.
-func (c *catalogueReader) publicEntityID(
-	ctx context.Context, entityType domain.SlugEntityType, slug string,
-) (uint64, error) {
-	var lookup func(context.Context, string) (uint64, error)
+func publicEntityID(
+	ctx context.Context, q *queries.Queries, entityType domain.SlugEntityType, slug string,
+) (int64, error) {
+	var lookup func(context.Context, string) (int64, error)
 	switch entityType {
 	case domain.SlugEntityTypePiece:
-		lookup = c.q.GetPublicPieceID
+		lookup = q.GetPublicPieceID
 	case domain.SlugEntityTypePerson:
-		lookup = c.q.GetPublicPersonID
+		lookup = q.GetPublicPersonID
 	case domain.SlugEntityTypeTerm:
-		lookup = c.q.GetPublicTermID
+		lookup = q.GetPublicTermID
 	case domain.SlugEntityTypeEvent:
-		lookup = c.q.GetPublicEventID
+		lookup = q.GetPublicEventID
 	default:
 		return 0, fmt.Errorf("%w [%s]", errNotSlugAddressed, entityType)
 	}
@@ -98,54 +83,66 @@ func (c *catalogueReader) publicEntityID(
 	return id, nil
 }
 
-// history returns one page of the approved revisions of the entity of entityType with id, newest first.
-func (c *catalogueReader) history(
-	ctx context.Context, entityType queries.RevisionsEntityType, id uint64, page domain.Page,
-) domain.RevisionHistory {
-	rows := fetch(ctx, c, "revisions", c.q.ListApprovedRevisions, queries.ListApprovedRevisionsParams{
-		EntityType: entityType, EntityID: sql.NullInt64{Int64: c.signedID(id), Valid: true}, Limit: page.Limit,
-		Offset: page.Offset,
-	})
-	ids := make([]uint64, 0, len(rows))
+// loadHistory returns one page of the approved revisions of the entity of entityType with id, newest first.
+func loadHistory(
+	ctx context.Context, q *queries.Queries, entityType queries.RevisionsEntityType, id int64, page domain.Page,
+) (domain.RevisionHistory, error) {
+	rows, err := q.ListApprovedRevisions(ctx, queries.ListApprovedRevisionsParams{
+		EntityType: entityType, EntityID: someID(id), Limit: page.Limit, Offset: page.Offset})
+	if err != nil {
+		return domain.RevisionHistory{}, fmt.Errorf("fetching revisions: %w", err)
+	}
+	ids := make([]int64, 0, len(rows))
 	for _, row := range rows {
 		ids = append(ids, row.ID)
 	}
-	contributors := c.contributors(ctx, ids)
-
-	revisions := make([]domain.RevisionSummary, 0, len(rows))
-	for _, row := range rows {
-		revisions = append(revisions, c.revisionSummary(contributors, row.ID, row.Source, row.Summary, row.CreatedAt,
-			row.AuthorDisplayName))
+	contributors, err := loadContributors(ctx, q, ids)
+	if err != nil {
+		return domain.RevisionHistory{}, err
+	}
+	revisions, err := convertRows(rows, func(row queries.ListApprovedRevisionsRow) (domain.RevisionSummary, error) {
+		return revisionSummary(contributors, row.ID, row.Source, row.Summary, row.CreatedAt, row.AuthorDisplayName)
+	})
+	if err != nil {
+		return domain.RevisionHistory{}, err
+	}
+	total, err := q.CountApprovedRevisions(ctx,
+		queries.CountApprovedRevisionsParams{EntityType: entityType, EntityID: someID(id)})
+	if err != nil {
+		return domain.RevisionHistory{}, fmt.Errorf("fetching revision count: %w", err)
 	}
 
-	return domain.RevisionHistory{
-		Revisions: revisions,
-		Total: fetch(ctx, c, "revision count", c.q.CountApprovedRevisions,
-			queries.CountApprovedRevisionsParams{EntityType: entityType,
-				EntityID: sql.NullInt64{Int64: c.signedID(id), Valid: true}}),
-	}
+	return domain.RevisionHistory{Revisions: revisions, Total: total}, nil
 }
 
-// contributors returns the contributors of each of the revisions, in order, by revision ID.
-func (c *catalogueReader) contributors(ctx context.Context, revisionIDs []uint64) map[uint64][]string {
-	contributors := make(map[uint64][]string)
+// loadContributors returns the contributors of each of the revisions, in order, by revision ID.
+func loadContributors(ctx context.Context, q *queries.Queries, revisionIDs []int64) (map[int64][]string, error) {
+	contributors := make(map[int64][]string)
 	if len(revisionIDs) == 0 {
-		return contributors
+		return contributors, nil
 	}
-	for _, row := range fetch(ctx, c, "contributors", c.q.ListRevisionContributors, revisionIDs) {
+	rows, err := q.ListRevisionContributors(ctx, revisionIDs)
+	if err != nil {
+		return nil, fmt.Errorf("fetching contributors: %w", err)
+	}
+	for _, row := range rows {
 		contributors[row.RevisionID] = append(contributors[row.RevisionID], row.Name)
 	}
 
-	return contributors
+	return contributors, nil
 }
 
-func (c *catalogueReader) revisionSummary(
-	contributors map[uint64][]string, id uint64, source queries.RevisionsSource, summary string,
+func revisionSummary(
+	contributors map[int64][]string, id int64, source queries.RevisionsSource, summary string,
 	createdAt time.Time, author sql.NullString,
-) domain.RevisionSummary {
+) (domain.RevisionSummary, error) {
+	domainSource, err := enumOf[domain.RevisionSource](source)
+	if err != nil {
+		return domain.RevisionSummary{}, err
+	}
 	revision := domain.RevisionSummary{
-		ID:           c.signedID(id),
-		Source:       enumOf[domain.RevisionSource](c, source),
+		ID:           id,
+		Source:       domainSource,
 		Summary:      summary,
 		Contributors: contributors[id],
 		CreatedAt:    createdAt,
@@ -154,22 +151,29 @@ func (c *catalogueReader) revisionSummary(
 		revision.Author = &domain.RevisionAuthor{DisplayName: author.String}
 	}
 
-	return revision
+	return revision, nil
 }
 
 // GetPublicRevision retrieves an approved revision of a public entity with its snapshot views, returning
 // datasources.ErrNotFound if there is none with id. A snapshot that cannot be decoded fails the read.
 func (r *Repository) GetPublicRevision(ctx context.Context, id int64) (domain.Revision, error) {
 	var revision domain.Revision
-	err := r.readOnly(ctx, func(c *catalogueReader) error {
-		row, err := getRevision(ctx, c.q, id)
+	err := r.readOnly(ctx, func(q *queries.Queries) error {
+		row, err := getRevision(ctx, q, id)
 		if err != nil {
 			return err
 		}
-		if row.Status != queries.RevisionsStatusApproved || !c.entityIsPublic(ctx, row) {
+		if row.Status != queries.RevisionsStatusApproved {
 			return datasources.ErrNotFound
 		}
-		_, revision, err = c.revisionView(ctx, row, false)
+		public, err := entityIsPublic(ctx, q, row)
+		if err != nil {
+			return err
+		}
+		if !public {
+			return datasources.ErrNotFound
+		}
+		_, revision, err = loadRevisionView(ctx, q, row, false)
 		return err
 	})
 	if err != nil {
@@ -181,10 +185,7 @@ func (r *Repository) GetPublicRevision(ctx context.Context, id int64) (domain.Re
 
 // getRevision returns the revision id, or datasources.ErrNotFound.
 func getRevision(ctx context.Context, q *queries.Queries, id int64) (queries.GetRevisionRow, error) {
-	if id < 1 {
-		return queries.GetRevisionRow{}, datasources.ErrNotFound
-	}
-	row, err := q.GetRevision(ctx, uint64(id))
+	row, err := q.GetRevision(ctx, id)
 	if err != nil {
 		return queries.GetRevisionRow{}, lookupError("revision", err)
 	}
@@ -194,8 +195,11 @@ func getRevision(ctx context.Context, q *queries.Queries, id int64) (queries.Get
 
 // entityIsPublic reports whether a revision's entity is public. It is decided before the revision's snapshots
 // are decoded, so a revision of an entity that is not public is not found whatever its snapshots hold.
-func (c *catalogueReader) entityIsPublic(ctx context.Context, row queries.GetRevisionRow) bool {
-	vis := c.visibility(ctx, entityReferences(row.EntityType, row.EntityID))
+func entityIsPublic(ctx context.Context, q *queries.Queries, row queries.GetRevisionRow) (bool, error) {
+	vis, err := loadVisibility(ctx, q, entityReferences(row.EntityType, row.EntityID))
+	if err != nil {
+		return false, err
+	}
 	id := row.EntityID.Int64
 	_, piece := vis.Pieces[id]
 	_, person := vis.Persons[id]
@@ -203,22 +207,22 @@ func (c *catalogueReader) entityIsPublic(ctx context.Context, row queries.GetRev
 	_, collection := vis.Collections[id]
 	_, event := vis.Events[id]
 
-	return piece || person || term || collection || event
+	return piece || person || term || collection || event, nil
 }
 
-// revisionView returns the views of a revision, as its author sees it or, if moderator, as a moderator does, and
+// loadRevisionView returns the views of a revision, as its author sees it or, if moderator, as a moderator does, and
 // as the public sees it, which is nil if its entity is not public.
-func (c *catalogueReader) revisionView(
-	ctx context.Context, row queries.GetRevisionRow, moderator bool,
+func loadRevisionView(
+	ctx context.Context, q *queries.Queries, row queries.GetRevisionRow, moderator bool,
 ) (domain.RevisionView, domain.Revision, error) {
-	entity := c.visibility(ctx, entityReferences(row.EntityType, row.EntityID))
-	if c.err != nil {
-		return nil, nil, c.err
+	entity, err := loadVisibility(ctx, q, entityReferences(row.EntityType, row.EntityID))
+	if err != nil {
+		return nil, nil, err
 	}
 
 	switch row.EntityType {
 	case queries.RevisionsEntityTypePiece:
-		return views(entityView(ctx, c, row, entity.Pieces, pieceSnapshots, moderator))
+		return views(loadEntityView(ctx, q, row, entity.Pieces, pieceSnapshots, moderator))
 	case queries.RevisionsEntityTypePerson:
 		// A revision links to its own person's page, which a person who prefers no page has too.
 		persons := map[int64]domain.PersonSummary{}
@@ -226,17 +230,17 @@ func (c *catalogueReader) revisionView(
 			person.NoLink = false
 			persons[row.EntityID.Int64] = person
 		}
-		return views(entityView(ctx, c, row, persons, personSnapshots(row.EntityID.Int64), moderator))
+		return views(loadEntityView(ctx, q, row, persons, personSnapshots(row.EntityID.Int64), moderator))
 	case queries.RevisionsEntityTypeTerm:
-		return views(entityView(ctx, c, row, entity.Terms, termSnapshots, moderator))
+		return views(loadEntityView(ctx, q, row, entity.Terms, termSnapshots, moderator))
 	case queries.RevisionsEntityTypeCollection:
 		collections := make(map[int64]domain.CollectionRef, len(entity.Collections))
 		for id, collection := range entity.Collections {
 			collections[id] = domain.CollectionRef{ID: collection.ID, Name: collection.Name}
 		}
-		return views(entityView(ctx, c, row, collections, collectionSnapshots, moderator))
+		return views(loadEntityView(ctx, q, row, collections, collectionSnapshots, moderator))
 	case queries.RevisionsEntityTypeEvent:
-		return views(entityView(ctx, c, row, entity.Events, eventSnapshots, moderator))
+		return views(loadEntityView(ctx, q, row, entity.Events, eventSnapshots, moderator))
 	default:
 		return nil, nil, fmt.Errorf("%w [%s] of revision entity type", domain.ErrUnknownEnumValue, row.EntityType)
 	}
@@ -328,18 +332,18 @@ func personSnapshots(personID int64) snapshotKind[domain.PersonDocument, domain.
 	}
 }
 
-// entityView decodes a revision's snapshot, its base's and, for a moderator when the revision is stale, its
+// loadEntityView decodes a revision's snapshot, its base's and, for a moderator when the revision is stale, its
 // entity's current revision's, loads the visibility of what they reference, and returns the revision with their
 // views. entities are the public entities of the revision's type.
-func entityView[D domain.Document, E, S any](
-	ctx context.Context, c *catalogueReader, row queries.GetRevisionRow, entities map[int64]E,
+func loadEntityView[D domain.Document, E, S any](
+	ctx context.Context, q *queries.Queries, row queries.GetRevisionRow, entities map[int64]E,
 	kind snapshotKind[D, S], moderator bool,
 ) (domain.EntityRevisionView[E, S], error) {
 	var view domain.EntityRevisionView[E, S]
 	if entity, ok := entities[row.EntityID.Int64]; ok && row.EntityID.Valid {
 		view.Entity = &entity
 	}
-	docs, err := revisionDocuments[D](ctx, c, row, moderator)
+	docs, err := loadRevisionDocuments[D](ctx, q, row, moderator)
 	if err != nil {
 		return view, err
 	}
@@ -349,13 +353,13 @@ func entityView[D domain.Document, E, S any](
 			kind.addReferences(d.doc, &refs)
 		}
 	}
-	vis := c.visibility(ctx, refs)
-	if c.err != nil {
-		return view, c.err
+	vis, err := loadVisibility(ctx, q, refs)
+	if err != nil {
+		return view, err
 	}
-
-	view.RevisionSummary = c.revisionSummary(c.contributors(ctx, []uint64{row.ID}), row.ID, row.Source,
-		row.Summary, row.CreatedAt, row.AuthorDisplayName)
+	if view.RevisionSummary, err = loadRevisionSummary(ctx, q, row); err != nil {
+		return view, err
+	}
 	if view.Snapshot, err = kind.view(docs[0].doc, vis); err != nil {
 		return view, fmt.Errorf("snapshot: %w", err)
 	}
@@ -366,24 +370,35 @@ func entityView[D domain.Document, E, S any](
 		return view, err
 	}
 
-	return view, errors.Join(err, c.err)
+	return view, nil
 }
 
-// revisionDocuments returns a revision's document, its base's (nil for none) and, for a moderator when the
+func loadRevisionSummary(
+	ctx context.Context, q *queries.Queries, row queries.GetRevisionRow,
+) (domain.RevisionSummary, error) {
+	contributors, err := loadContributors(ctx, q, []int64{row.ID})
+	if err != nil {
+		return domain.RevisionSummary{}, err
+	}
+
+	return revisionSummary(contributors, row.ID, row.Source, row.Summary, row.CreatedAt, row.AuthorDisplayName)
+}
+
+// loadRevisionDocuments returns a revision's document, its base's (nil for none) and, for a moderator when the
 // revision is stale, its entity's current revision's (nil otherwise).
-func revisionDocuments[D domain.Document](
-	ctx context.Context, c *catalogueReader, row queries.GetRevisionRow, moderator bool,
+func loadRevisionDocuments[D domain.Document](
+	ctx context.Context, q *queries.Queries, row queries.GetRevisionRow, moderator bool,
 ) ([3]*revisionDocument[D], error) {
 	var docs [3]*revisionDocument[D]
 	var err error
-	if docs[0], err = decodeRevision[D](c.signedID(row.ID), row.SnapshotJson); err != nil {
+	if docs[0], err = decodeRevision[D](row.ID, row.SnapshotJson); err != nil {
 		return docs, err
 	}
-	if docs[1], err = baseDocument[D](ctx, c, row.ID); err != nil {
+	if docs[1], err = loadBaseDocument[D](ctx, q, row.ID); err != nil {
 		return docs, err
 	}
 	if moderator {
-		docs[2], err = staleCurrentDocument[D](ctx, c, row)
+		docs[2], err = loadStaleCurrentDocument[D](ctx, q, row)
 	}
 
 	return docs, err
@@ -410,10 +425,12 @@ func documentView[D domain.Document, S any](
 	return &domain.RevisionBase[S]{ID: d.id, Snapshot: view}, nil
 }
 
-// baseDocument returns the base of the revision with id, or nil if it has no base that is an approved revision of
+// loadBaseDocument returns the base of the revision with id, or nil if it has no base that is an approved revision of
 // the same entity.
-func baseDocument[D domain.Document](ctx context.Context, c *catalogueReader, id uint64) (*revisionDocument[D], error) {
-	row, err := c.q.GetApprovedBaseRevision(ctx, id)
+func loadBaseDocument[D domain.Document](
+	ctx context.Context, q *queries.Queries, id int64,
+) (*revisionDocument[D], error) {
+	row, err := q.GetApprovedBaseRevision(ctx, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -421,19 +438,19 @@ func baseDocument[D domain.Document](ctx context.Context, c *catalogueReader, id
 		return nil, fmt.Errorf("fetching base revision: %w", err)
 	}
 
-	return decodeRevision[D](c.signedID(row.ID), row.SnapshotJson)
+	return decodeRevision[D](row.ID, row.SnapshotJson)
 }
 
-// staleCurrentDocument returns the current revision of a revision's entity if the revision is stale, and nil
+// loadStaleCurrentDocument returns the current revision of a revision's entity if the revision is stale, and nil
 // otherwise.
-func staleCurrentDocument[D domain.Document](
-	ctx context.Context, c *catalogueReader, row queries.GetRevisionRow,
+func loadStaleCurrentDocument[D domain.Document](
+	ctx context.Context, q *queries.Queries, row queries.GetRevisionRow,
 ) (*revisionDocument[D], error) {
-	current, err := currentRevisionID(ctx, c.q, row.EntityType, row.EntityID)
+	current, err := currentRevisionID(ctx, q, row.EntityType, row.EntityID)
 	if err != nil || !domain.IsStale(int64Ptr(row.BaseRevisionID), current) {
 		return nil, err
 	}
-	currentRow, err := getRevision(ctx, c.q, *current)
+	currentRow, err := getRevision(ctx, q, *current)
 	if err != nil {
 		return nil, fmt.Errorf("current revision [%d]: %w", *current, err)
 	}
@@ -445,11 +462,11 @@ func staleCurrentDocument[D domain.Document](
 func currentRevisionID(
 	ctx context.Context, q *queries.Queries, entityType queries.RevisionsEntityType, entityID sql.NullInt64,
 ) (*int64, error) {
-	if !entityID.Valid || entityID.Int64 < 1 {
+	if !entityID.Valid {
 		return nil, nil
 	}
 	current, err := q.GetCurrentRevisionID(ctx, queries.GetCurrentRevisionIDParams{EntityType: string(entityType),
-		ID: uint64(entityID.Int64)})
+		ID: entityID.Int64})
 	if err != nil {
 		return nil, fmt.Errorf("fetching current revision: %w", err)
 	}
@@ -466,9 +483,11 @@ func decodeRevision[D domain.Document](id int64, snapshot []byte) (*revisionDocu
 	return &revisionDocument[D]{id: id, doc: doc}, nil
 }
 
-// visibility loads the current state of what refs references, running a query only for each kind of reference
+// loadVisibility loads the current state of what refs references, running a query only for each kind of reference
 // there is.
-func (c *catalogueReader) visibility(ctx context.Context, refs domain.SnapshotReferences) domain.SnapshotVisibility {
+func loadVisibility(
+	ctx context.Context, q *queries.Queries, refs domain.SnapshotReferences,
+) (domain.SnapshotVisibility, error) {
 	vis := domain.SnapshotVisibility{
 		Pieces:      make(map[int64]domain.PieceSummary),
 		Persons:     make(map[int64]domain.PersonSummary),
@@ -478,68 +497,129 @@ func (c *catalogueReader) visibility(ctx context.Context, refs domain.SnapshotRe
 		HiddenLinks: make(map[string]bool),
 	}
 
-	if ids := unsignedIDs(refs.PieceIDs); len(ids) > 0 {
-		c.pieceVisibility(ctx, ids, &vis)
+	for _, kind := range []struct {
+		ids  []int64
+		load func(context.Context, *queries.Queries, []int64, domain.SnapshotVisibility) error
+	}{
+		{refs.PieceIDs, loadPieceVisibility},
+		{refs.PersonIDs, loadPersonVisibility},
+		{refs.TermIDs, loadTermVisibility},
+		{refs.CollectionIDs, loadCollectionVisibility},
+		{refs.EventIDs, loadEventVisibility},
+	} {
+		if len(kind.ids) == 0 {
+			continue
+		}
+		if err := kind.load(ctx, q, kind.ids, vis); err != nil {
+			return domain.SnapshotVisibility{}, err
+		}
 	}
-	if ids := unsignedIDs(refs.PersonIDs); len(ids) > 0 {
-		c.personVisibility(ctx, ids, &vis)
-	}
-	if ids := unsignedIDs(refs.TermIDs); len(ids) > 0 {
-		c.termVisibility(ctx, ids, &vis)
-	}
-	if ids := unsignedIDs(refs.CollectionIDs); len(ids) > 0 {
-		c.collectionVisibility(ctx, ids, &vis)
-	}
-	if ids := unsignedIDs(refs.EventIDs); len(ids) > 0 {
-		c.eventVisibility(ctx, ids, &vis)
-	}
-	if len(refs.LinkURLs) > 0 {
-		c.linkVisibility(ctx, refs.LinkURLs, &vis)
+	if err := loadLinkVisibility(ctx, q, refs.LinkURLs, vis); err != nil {
+		return domain.SnapshotVisibility{}, err
 	}
 
-	return vis
+	return vis, nil
 }
 
-// pieceVisibility loads the referenced public pieces.
-func (c *catalogueReader) pieceVisibility(ctx context.Context, ids []uint64, vis *domain.SnapshotVisibility) {
-	rows := fetch(ctx, c, "referenced pieces", c.q.ListPublicPiecesByID, ids)
+// loadPieceVisibility adds the public pieces among ids to vis.
+func loadPieceVisibility(
+	ctx context.Context, q *queries.Queries, ids []int64, vis domain.SnapshotVisibility,
+) error {
+	rows, err := q.ListPublicPiecesByID(ctx, ids)
+	if err != nil {
+		return fmt.Errorf("fetching referenced pieces: %w", err)
+	}
 	slugs := make([]string, 0, len(rows))
 	for _, row := range rows {
 		slugs = append(slugs, row.Slug)
 	}
-	creditNames := c.creditNames(ctx, slugs)
+	creditNames, err := loadCreditNames(ctx, q, slugs)
+	if err != nil {
+		return err
+	}
 	for _, row := range rows {
-		vis.Pieces[c.signedID(row.ID)] = c.pieceSummary(creditNames, row.Slug, row.Title, row.Kind, row.ConservationStatus,
+		vis.Pieces[row.ID], err = pieceSummary(creditNames, row.Slug, row.Title, row.Kind, row.ConservationStatus,
 			row.IsStub)
+		if err != nil {
+			return err
+		}
 	}
+
+	return nil
 }
 
-// termVisibility loads the referenced public terms.
-func (c *catalogueReader) termVisibility(ctx context.Context, ids []uint64, vis *domain.SnapshotVisibility) {
-	for _, row := range fetch(ctx, c, "referenced terms", c.q.ListPublicTermsByID, ids) {
-		vis.Terms[c.signedID(row.ID)] = c.termSummary(row.Slug, row.Facet, row.DisplayName)
+// loadPersonVisibility adds the public persons among ids to vis.
+func loadPersonVisibility(
+	ctx context.Context, q *queries.Queries, ids []int64, vis domain.SnapshotVisibility,
+) error {
+	rows, err := q.ListPublicPersonsByID(ctx, ids)
+	if err != nil {
+		return fmt.Errorf("fetching referenced persons: %w", err)
 	}
+	for _, row := range rows {
+		if vis.Persons[row.ID], err = personSummary(row.Slug, row.Name, row.Kind, row.IsStub, row.Status); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
-// collectionVisibility loads the referenced public collections.
-func (c *catalogueReader) collectionVisibility(ctx context.Context, ids []uint64, vis *domain.SnapshotVisibility) {
-	for _, row := range fetch(ctx, c, "referenced collections", c.q.ListPublicCollectionsByID, ids) {
-		id := c.signedID(row.ID)
-		vis.Collections[id] = c.collectionSummary(id, row.Name, row.Kind, row.Url)
+// loadTermVisibility adds the public terms among ids to vis.
+func loadTermVisibility(
+	ctx context.Context, q *queries.Queries, ids []int64, vis domain.SnapshotVisibility,
+) error {
+	rows, err := q.ListPublicTermsByID(ctx, ids)
+	if err != nil {
+		return fmt.Errorf("fetching referenced terms: %w", err)
 	}
+	for _, row := range rows {
+		if vis.Terms[row.ID], err = termSummary(row.Slug, row.Facet, row.DisplayName); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
-// eventVisibility loads the referenced public events.
-func (c *catalogueReader) eventVisibility(ctx context.Context, ids []uint64, vis *domain.SnapshotVisibility) {
-	for _, row := range fetch(ctx, c, "referenced events", c.q.ListPublicEventsByID, ids) {
-		vis.Events[c.signedID(row.ID)] = domain.EventSummary{Slug: row.Slug, Name: row.Name}
+// loadCollectionVisibility adds the public collections among ids to vis.
+func loadCollectionVisibility(
+	ctx context.Context, q *queries.Queries, ids []int64, vis domain.SnapshotVisibility,
+) error {
+	rows, err := q.ListPublicCollectionsByID(ctx, ids)
+	if err != nil {
+		return fmt.Errorf("fetching referenced collections: %w", err)
 	}
+	for _, row := range rows {
+		if vis.Collections[row.ID], err = collectionSummary(row.ID, row.Name, row.Kind, row.Url); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
-// linkVisibility loads which of the referenced URLs' normalized forms are hidden links'. A URL that does not
-// normalize has no link, and is shown. Normalized URLs are ASCII, so none is refused by the ASCII column
+// loadEventVisibility adds the public events among ids to vis.
+func loadEventVisibility(
+	ctx context.Context, q *queries.Queries, ids []int64, vis domain.SnapshotVisibility,
+) error {
+	rows, err := q.ListPublicEventsByID(ctx, ids)
+	if err != nil {
+		return fmt.Errorf("fetching referenced events: %w", err)
+	}
+	for _, row := range rows {
+		vis.Events[row.ID] = domain.EventSummary{Slug: row.Slug, Name: row.Name}
+	}
+
+	return nil
+}
+
+// loadLinkVisibility adds to vis which of the referenced URLs' normalized forms are hidden links'. A URL that
+// does not normalize has no link, and is shown. Normalized URLs are ASCII, so none is refused by the ASCII column
 // (MySQL error 3988).
-func (c *catalogueReader) linkVisibility(ctx context.Context, urls []string, vis *domain.SnapshotVisibility) {
+func loadLinkVisibility(
+	ctx context.Context, q *queries.Queries, urls []string, vis domain.SnapshotVisibility,
+) error {
 	normalized := make([]string, 0, len(urls))
 	for _, url := range urls {
 		if n, err := domain.NormalizeURL(url); err == nil {
@@ -547,30 +627,16 @@ func (c *catalogueReader) linkVisibility(ctx context.Context, urls []string, vis
 		}
 	}
 	if len(normalized) == 0 {
-		return
+		return nil
 	}
 
-	for _, url := range fetch(ctx, c, "hidden links", c.q.ListHiddenNormalizedURLs, normalized) {
+	hidden, err := q.ListHiddenNormalizedURLs(ctx, normalized)
+	if err != nil {
+		return fmt.Errorf("fetching hidden links: %w", err)
+	}
+	for _, url := range hidden {
 		vis.HiddenLinks[url] = true
 	}
-}
 
-// personVisibility loads the referenced public persons.
-func (c *catalogueReader) personVisibility(ctx context.Context, ids []uint64, vis *domain.SnapshotVisibility) {
-	for _, row := range fetch(ctx, c, "referenced persons", c.q.ListPublicPersonsByID, ids) {
-		vis.Persons[c.signedID(row.ID)] = c.personSummary(row.Slug, row.Name, row.Kind, row.IsStub, row.Status)
-	}
-}
-
-// unsignedIDs returns the positive IDs of ids as the type of the ID columns. A document's reference that is not
-// positive references nothing, and is left out.
-func unsignedIDs(ids []int64) []uint64 {
-	unsigned := make([]uint64, 0, len(ids))
-	for _, id := range ids {
-		if id > 0 {
-			unsigned = append(unsigned, uint64(id))
-		}
-	}
-
-	return unsigned
+	return nil
 }

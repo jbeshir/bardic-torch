@@ -20,9 +20,10 @@ import (
 // Every statement runs in one read-only transaction, so the page and the counts agree.
 func (r *Repository) ListPublicPieces(ctx context.Context, query datasources.PieceQuery) (domain.PieceList, error) {
 	var list domain.PieceList
-	err := r.readOnly(ctx, func(c *catalogueReader) error {
-		list = c.pieceList(ctx, query)
-		return c.err
+	err := r.readOnlyTx(ctx, func(tx queries.DBTX) error {
+		var err error
+		list, err = searchPieces(ctx, tx, query)
+		return err
 	})
 	if err != nil {
 		return domain.PieceList{}, fmt.Errorf("listing public pieces: %w", err)
@@ -31,20 +32,26 @@ func (r *Repository) ListPublicPieces(ctx context.Context, query datasources.Pie
 	return list, nil
 }
 
-func (c *catalogueReader) pieceList(ctx context.Context, query datasources.PieceQuery) domain.PieceList {
+func searchPieces(ctx context.Context, tx queries.DBTX, query datasources.PieceQuery) (domain.PieceList, error) {
 	if query.Sort == domain.PieceSortRelevance && query.Search == nil {
-		c.fail(errRelevanceWithoutSearch)
-		return domain.PieceList{}
+		return domain.PieceList{}, errRelevanceWithoutSearch
 	}
 
-	search := pieceSearch{query: query, groups: c.termGroups(ctx, query.TermSlugs, false)}
-	if c.err != nil {
-		return domain.PieceList{}
+	groups, err := loadTermGroups(ctx, queries.New(tx), query.TermSlugs, false)
+	if err != nil {
+		return domain.PieceList{}, err
 	}
-	list := domain.PieceList{Pieces: c.pieceSearchItems(ctx, search), Facets: c.pieceSearchFacets(ctx, search)}
-	list.Total = letterTotal(list.Facets.Letters, query.Letter)
+	search := pieceSearch{query: query, groups: groups}
+	pieces, err := search.items(ctx, tx)
+	if err != nil {
+		return domain.PieceList{}, err
+	}
+	facets, err := search.facets(ctx, tx)
+	if err != nil {
+		return domain.PieceList{}, err
+	}
 
-	return list
+	return domain.PieceList{Pieces: pieces, Facets: facets, Total: letterTotal(facets.Letters, query.Letter)}, nil
 }
 
 // pieceSearch is a piece search whose terms are resolved to groups.
@@ -84,15 +91,15 @@ func (ps pieceSearch) from() *sqlbuilder.SelectBuilder {
 	return sb
 }
 
-// pieceSearchItems returns the page of matching pieces, by score if by relevance, then sort title and ID.
-func (c *catalogueReader) pieceSearchItems(ctx context.Context, search pieceSearch) []domain.PieceSummary {
-	sb := search.from().Select("p.slug", "p.title", "p.kind", "p.conservation_status", "p.is_stub")
-	if search.query.Sort == domain.PieceSortRelevance {
+// items returns the page of matching pieces, by score if by relevance, then sort title and ID.
+func (ps pieceSearch) items(ctx context.Context, tx queries.DBTX) ([]domain.PieceSummary, error) {
+	sb := ps.from().Select("p.slug", "p.title", "p.kind", "p.conservation_status", "p.is_stub")
+	if ps.query.Sort == domain.PieceSortRelevance {
 		sb.OrderBy("m.score DESC")
 	}
-	sb.OrderBy("p.sort_title", "p.id").Limit(int(search.query.Page.Limit)).Offset(int(search.query.Page.Offset))
+	sb.OrderBy("p.sort_title", "p.id").Limit(int(ps.query.Page.Limit)).Offset(int(ps.query.Page.Offset))
 
-	pieces := selectRows(ctx, c, "pieces", sb, func(rows *sql.Rows) (domain.PieceSummary, error) {
+	pieces, err := selectRows(ctx, tx, "pieces", sb, func(rows *sql.Rows) (domain.PieceSummary, error) {
 		var slug, title string
 		var kind queries.PiecesKind
 		var status queries.PiecesConservationStatus
@@ -100,92 +107,128 @@ func (c *catalogueReader) pieceSearchItems(ctx context.Context, search pieceSear
 		if err := rows.Scan(&slug, &title, &kind, &status, &isStub); err != nil {
 			return domain.PieceSummary{}, err
 		}
-		return c.pieceSummary(nil, slug, title, kind, status, isStub), nil
+		return pieceSummary(nil, slug, title, kind, status, isStub)
 	})
+	if err != nil {
+		return nil, err
+	}
 
 	slugs := make([]string, len(pieces))
 	for i, p := range pieces {
 		slugs[i] = p.Slug
 	}
-	names := c.creditNames(ctx, slugs)
+	names, err := loadCreditNames(ctx, queries.New(tx), slugs)
+	if err != nil {
+		return nil, err
+	}
 	for i := range pieces {
 		pieces[i].CreditNames = names[pieces[i].Slug]
 	}
 
-	return pieces
+	return pieces, nil
 }
 
-// pieceSearchFacets counts the matching pieces by term, kind, conservation status and sort letter. Each count
-// ignores the search's own filter on what it counts by, so that it says what choosing another value would find.
-// Terms are in slug order, kinds and statuses in their ENUMs' order, and letters alphabetically after "0".
-func (c *catalogueReader) pieceSearchFacets(ctx context.Context, search pieceSearch) domain.PieceFacets {
-	countBy := func(search pieceSearch, column string) []valueCount {
-		return selectRows(ctx, c, "piece counts",
-			search.from().Select(column, "COUNT(*)").GroupBy(column).OrderBy(column), scanValueCount)
-	}
-
-	anyKind, anyStatus, anyLetter := search, search, search
+// facets counts the matching pieces by term, kind, conservation status and sort letter. Each count ignores the
+// search's own filter on what it counts by, so that it says what choosing another value would find. Terms are in
+// slug order, kinds and statuses in their ENUMs' order, and letters alphabetically after "0".
+func (ps pieceSearch) facets(ctx context.Context, tx queries.DBTX) (domain.PieceFacets, error) {
+	anyKind, anyStatus, anyLetter := ps, ps, ps
 	anyKind.query.Kinds = nil
 	anyStatus.query.ConservationStatuses = nil
 	anyLetter.query.Letter = nil
 
-	facets := domain.PieceFacets{
-		Terms:                c.pieceTermCounts(ctx, search),
-		Kinds:                []domain.PieceKindCount{},
-		ConservationStatuses: []domain.ConservationStatusCount{},
-		Letters:              c.letterCounts(countBy(anyLetter, "p.sort_letter")),
+	var facets domain.PieceFacets
+	var err error
+	if facets.Terms, err = ps.termCounts(ctx, tx); err != nil {
+		return domain.PieceFacets{}, err
 	}
-	for _, count := range countBy(anyKind, "p.kind") {
-		facets.Kinds = append(facets.Kinds, domain.PieceKindCount{
-			Kind: enumOf[domain.PieceKind](c, queries.PiecesKind(count.value)), Count: count.n,
+	facets.Kinds, err = selectRows(ctx, tx, "piece counts by kind", anyKind.countBy("p.kind"),
+		func(rows *sql.Rows) (domain.PieceKindCount, error) {
+			var kind queries.PiecesKind
+			var count domain.PieceKindCount
+			err := rows.Scan(&kind, &count.Count)
+			if err != nil {
+				return count, err
+			}
+			count.Kind, err = enumOf[domain.PieceKind](kind)
+			return count, err
 		})
+	if err != nil {
+		return domain.PieceFacets{}, err
 	}
-	for _, count := range countBy(anyStatus, "p.conservation_status") {
-		facets.ConservationStatuses = append(facets.ConservationStatuses, domain.ConservationStatusCount{
-			ConservationStatus: enumOf[domain.ConservationStatus](c, queries.PiecesConservationStatus(count.value)),
-			Count:              count.n,
+	facets.ConservationStatuses, err = selectRows(ctx, tx, "piece counts by conservation status",
+		anyStatus.countBy("p.conservation_status"),
+		func(rows *sql.Rows) (domain.ConservationStatusCount, error) {
+			var status queries.PiecesConservationStatus
+			var count domain.ConservationStatusCount
+			err := rows.Scan(&status, &count.Count)
+			if err != nil {
+				return count, err
+			}
+			count.ConservationStatus, err = enumOf[domain.ConservationStatus](status)
+			return count, err
 		})
+	if err != nil {
+		return domain.PieceFacets{}, err
+	}
+	facets.Letters, err = selectRows(ctx, tx, "piece counts by letter", anyLetter.countBy("p.sort_letter"),
+		scanLetterCount)
+	if err != nil {
+		return domain.PieceFacets{}, err
 	}
 
-	return facets
+	return facets, nil
 }
 
-// pieceTermCounts counts, for each public term of a piece facet, the matching pieces tagged with it or a
-// descendant, ignoring the search's terms of that facet.
-func (c *catalogueReader) pieceTermCounts(ctx context.Context, search pieceSearch) []domain.TermCount {
-	countTerms := func(search pieceSearch, ofFacets func(sb *sqlbuilder.SelectBuilder) string) []valueCount {
-		sb := search.from()
-		sb.Select("t.slug", "COUNT(DISTINCT p.id)").
-			Join("piece_terms pt", "pt.piece_id = p.id").
-			Join("term_ancestors ta", "ta.descendant_id = pt.term_id").
-			Join("public_terms dt", "dt.id = ta.descendant_id").
-			Join("terms t", "t.id = ta.ancestor_id").
-			Where(ofFacets(sb)).
-			GroupBy("t.id", "t.slug")
-		return selectRows(ctx, c, "piece term counts", sb, scanValueCount)
-	}
+// countBy returns a SELECT of each value of column among the matching pieces with its count, in column's order.
+func (ps pieceSearch) countBy(column string) *sqlbuilder.SelectBuilder {
+	return ps.from().Select(column, "COUNT(*)").GroupBy(column).OrderBy(column)
+}
 
+// termCounts counts, for each public term of a piece facet, the matching pieces tagged with it or a descendant,
+// ignoring the search's terms of that facet.
+func (ps pieceSearch) termCounts(ctx context.Context, tx queries.DBTX) ([]domain.TermCount, error) {
 	// Every filter applies to the terms of the facets the search does not filter on, so one query counts them all.
 	otherThan := []domain.Facet{domain.FacetAffiliation}
-	for _, group := range search.groups {
+	for _, group := range ps.groups {
 		otherThan = append(otherThan, group.facet)
 	}
-	counts := countTerms(search, func(sb *sqlbuilder.SelectBuilder) string {
-		return sb.NotIn("t.facet", sqlbuilder.List(otherThan))
-	})
-	for i, group := range search.groups {
-		anyOfFacet := search
-		anyOfFacet.groups = slices.Delete(slices.Clone(search.groups), i, i+1)
-		counts = append(counts, countTerms(anyOfFacet, func(sb *sqlbuilder.SelectBuilder) string {
-			return sb.EQ("t.facet", string(group.facet))
-		})...)
+	sb := ps.countByTerm()
+	counts, err := selectRows(ctx, tx, "piece counts by term",
+		sb.Where(sb.NotIn("t.facet", sqlbuilder.List(otherThan))), scanTermCount)
+	if err != nil {
+		return nil, err
 	}
 
-	slices.SortFunc(counts, func(a, b valueCount) int { return strings.Compare(a.value, b.value) })
-	terms := make([]domain.TermCount, 0, len(counts))
-	for _, count := range counts {
-		terms = append(terms, domain.TermCount{Slug: count.value, Count: count.n})
+	for i, group := range ps.groups {
+		anyOfFacet := ps
+		anyOfFacet.groups = slices.Delete(slices.Clone(ps.groups), i, i+1)
+		sb := anyOfFacet.countByTerm()
+		facetCounts, err := selectRows(ctx, tx, "piece counts by term",
+			sb.Where(sb.EQ("t.facet", string(group.facet))), scanTermCount)
+		if err != nil {
+			return nil, err
+		}
+		counts = append(counts, facetCounts...)
 	}
+	slices.SortFunc(counts, func(a, b domain.TermCount) int { return strings.Compare(a.Slug, b.Slug) })
 
-	return terms
+	return counts, nil
+}
+
+// countByTerm returns a SELECT of each public term t that tags a matching piece, itself or by a descendant, with
+// how many it tags.
+func (ps pieceSearch) countByTerm() *sqlbuilder.SelectBuilder {
+	return ps.from().Select("t.slug", "COUNT(DISTINCT p.id)").
+		Join("piece_terms pt", "pt.piece_id = p.id").
+		Join("term_ancestors ta", "ta.descendant_id = pt.term_id").
+		Join("public_terms dt", "dt.id = ta.descendant_id").
+		Join("terms t", "t.id = ta.ancestor_id").
+		GroupBy("t.id", "t.slug")
+}
+
+func scanTermCount(rows *sql.Rows) (domain.TermCount, error) {
+	var count domain.TermCount
+	err := rows.Scan(&count.Slug, &count.Count)
+	return count, err
 }

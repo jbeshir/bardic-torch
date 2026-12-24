@@ -3,10 +3,8 @@ package mysql
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 
-	"github.com/jbeshir/bardic-torch/internal/datasources"
 	"github.com/jbeshir/bardic-torch/internal/datasources/mysql/queries"
 	"github.com/jbeshir/bardic-torch/internal/domain"
 )
@@ -14,16 +12,11 @@ import (
 // GetPublicCollection retrieves a public collection by ID with its public parent, children and region and the
 // first of its citations, returning datasources.ErrNotFound if no public collection has the ID.
 func (r *Repository) GetPublicCollection(ctx context.Context, id int64) (domain.Collection, error) {
-	// No collection has an ID below 1, and only positive IDs convert to the column's type.
-	if id < 1 {
-		return domain.Collection{}, fmt.Errorf("getting public collection [%d]: %w", id, datasources.ErrNotFound)
-	}
-	key := uint64(id)
-
 	var collection domain.Collection
-	err := r.readOnly(ctx, func(c *catalogueReader) error {
-		collection = c.collection(ctx, key)
-		return c.err
+	err := r.readOnly(ctx, func(q *queries.Queries) error {
+		var err error
+		collection, err = loadCollection(ctx, q, id)
+		return err
 	})
 	if err != nil {
 		return domain.Collection{}, fmt.Errorf("getting public collection [%d]: %w", id, err)
@@ -32,46 +25,49 @@ func (r *Repository) GetPublicCollection(ctx context.Context, id int64) (domain.
 	return collection, nil
 }
 
-func (c *catalogueReader) collection(ctx context.Context, id uint64) domain.Collection {
-	row, err := c.q.GetPublicCollection(ctx, id)
-	if errors.Is(err, sql.ErrNoRows) {
-		c.fail(datasources.ErrNotFound)
-		return domain.Collection{}
-	}
+func loadCollection(ctx context.Context, q *queries.Queries, id int64) (domain.Collection, error) {
+	row, err := q.GetPublicCollection(ctx, id)
 	if err != nil {
-		c.fail(fmt.Errorf("fetching collection: %w", err))
-		return domain.Collection{}
+		return domain.Collection{}, lookupError("collection", err)
 	}
-	key := c.nullID(row.ID)
 
-	collection := domain.Collection{
-		CollectionSummary: c.collectionSummary(c.signedID(row.ID), row.Name, row.Kind, row.Url),
-		UpdatedAt:         row.UpdatedAt,
-		DescriptionMD:     stringPtr(row.DescriptionMd),
-		Citations: c.citations(ctx, fetch(ctx, c, "citations", c.q.ListPublicCollectionCitations,
-			queries.ListPublicCollectionCitationsParams{CollectionID: key, Limit: domain.MaxNestedListItems})),
-		CitationsTotal: fetch(ctx, c, "citation count", c.q.CountPublicCollectionCitations, key),
+	collection := domain.Collection{UpdatedAt: row.UpdatedAt, DescriptionMD: stringPtr(row.DescriptionMd)}
+	if collection.CollectionSummary, err = collectionSummary(row.ID, row.Name, row.Kind, row.Url); err != nil {
+		return domain.Collection{}, err
+	}
+	if collection.Citations, err = loadCitations(ctx, q, id); err != nil {
+		return domain.Collection{}, err
+	}
+	if collection.CitationsTotal, err = q.CountPublicCollectionCitations(ctx, someID(id)); err != nil {
+		return domain.Collection{}, fmt.Errorf("fetching citation count: %w", err)
 	}
 	if row.RegionSlug.Valid {
-		region := c.termSummary(row.RegionSlug.String, row.RegionFacet.TermsFacet, row.RegionDisplayName.String)
+		region, err := termSummary(row.RegionSlug.String, row.RegionFacet.TermsFacet, row.RegionDisplayName.String)
+		if err != nil {
+			return domain.Collection{}, err
+		}
 		collection.Region = &region
 	}
 
-	return collection
+	return collection, nil
 }
 
 // attachmentKey identifies the attachments of one link to one piece or person, which make one citation.
 type attachmentKey struct {
-	linkID   uint64
+	linkID   int64
 	pieceID  sql.NullInt64
 	personID sql.NullInt64
 }
 
-// citations returns a citation for each row, with the roles its link is attached to its piece or person with.
-func (c *catalogueReader) citations(
-	ctx context.Context, rows []queries.ListPublicCollectionCitationsRow,
-) []domain.Citation {
-	linkIDs := make([]uint64, 0, len(rows))
+// loadCitations returns the first of a collection's citations, each with the roles its link is attached to its
+// piece or person with.
+func loadCitations(ctx context.Context, q *queries.Queries, collectionID int64) ([]domain.Citation, error) {
+	rows, err := q.ListPublicCollectionCitations(ctx, queries.ListPublicCollectionCitationsParams{
+		CollectionID: someID(collectionID), Limit: domain.MaxNestedListItems})
+	if err != nil {
+		return nil, fmt.Errorf("fetching citations: %w", err)
+	}
+	linkIDs := make([]int64, 0, len(rows))
 	var slugs []string
 	for _, row := range rows {
 		linkIDs = append(linkIDs, row.LinkID)
@@ -79,35 +75,54 @@ func (c *catalogueReader) citations(
 			slugs = append(slugs, row.PieceSlug.String)
 		}
 	}
-	creditNames := c.creditNames(ctx, slugs)
-
-	roles := make(map[attachmentKey][]domain.LinkRole)
-	if len(linkIDs) > 0 {
-		for _, row := range fetch(ctx, c, "citation roles", c.q.ListLinkAttachmentRoles, linkIDs) {
-			key := attachmentKey{linkID: row.LinkID, pieceID: row.PieceID, personID: row.PersonID}
-			roles[key] = append(roles[key], enumOf[domain.LinkRole](c, row.Role))
-		}
+	creditNames, err := loadCreditNames(ctx, q, slugs)
+	if err != nil {
+		return nil, err
+	}
+	roles, err := loadAttachmentRoles(ctx, q, linkIDs)
+	if err != nil {
+		return nil, err
 	}
 
-	citations := make([]domain.Citation, 0, len(rows))
-	for _, row := range rows {
+	return convertRows(rows, func(row queries.ListPublicCollectionCitationsRow) (domain.Citation, error) {
 		citation := domain.Citation{
 			URL:     row.Url,
 			Title:   stringPtr(row.Title),
 			Locator: stringPtr(row.Locator),
 			Roles:   roles[attachmentKey{linkID: row.LinkID, pieceID: row.PieceID, personID: row.PersonID}],
 		}
-		if row.PieceSlug.Valid {
-			piece := c.pieceSummary(creditNames, row.PieceSlug.String, row.PieceTitle.String, row.PieceKind.PiecesKind,
-				row.PieceConservationStatus.PiecesConservationStatus, row.PieceIsStub.Bool)
-			citation.Piece = &piece
-		} else {
-			person := c.personSummary(row.PersonSlug.String, row.PersonName.String, row.PersonKind.PersonsKind,
-				row.PersonIsStub.Bool, row.PersonStatus.PersonsStatus)
-			citation.Person = &person
+		var err error
+		citation.Piece, err = optionalPieceSummary(creditNames, row.PieceSlug, row.PieceTitle, row.PieceKind,
+			row.PieceConservationStatus, row.PieceIsStub)
+		if err != nil {
+			return domain.Citation{}, err
 		}
-		citations = append(citations, citation)
+		citation.Person, err = optionalPersonSummary(row.PersonSlug, row.PersonName, row.PersonKind,
+			row.PersonIsStub, row.PersonStatus)
+		return citation, err
+	})
+}
+
+// loadAttachmentRoles returns the roles of the links' attachments, in order.
+func loadAttachmentRoles(
+	ctx context.Context, q *queries.Queries, linkIDs []int64,
+) (map[attachmentKey][]domain.LinkRole, error) {
+	roles := make(map[attachmentKey][]domain.LinkRole)
+	if len(linkIDs) == 0 {
+		return roles, nil
+	}
+	rows, err := q.ListLinkAttachmentRoles(ctx, linkIDs)
+	if err != nil {
+		return nil, fmt.Errorf("fetching citation roles: %w", err)
+	}
+	for _, row := range rows {
+		role, err := enumOf[domain.LinkRole](row.Role)
+		if err != nil {
+			return nil, err
+		}
+		key := attachmentKey{linkID: row.LinkID, pieceID: row.PieceID, personID: row.PersonID}
+		roles[key] = append(roles[key], role)
 	}
 
-	return citations
+	return roles, nil
 }

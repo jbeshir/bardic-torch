@@ -33,32 +33,16 @@ func queryError(err error) error {
 	return err
 }
 
-// selectRows runs a built SELECT and returns scan's result for each row, in order, or nil if the reader has
-// already failed. A failure fails the reader.
+// selectRows runs a built SELECT of what and returns scan's result for each row, in order. The result of no rows
+// is empty, not nil.
 func selectRows[T any](
-	ctx context.Context, c *catalogueReader, what string, sb *sqlbuilder.SelectBuilder,
+	ctx context.Context, tx queries.DBTX, what string, sb *sqlbuilder.SelectBuilder,
 	scan func(rows *sql.Rows) (T, error),
-) []T {
-	if c.err != nil {
-		return nil
-	}
-
-	results, err := queryRows(ctx, c.tx, sb, scan)
-	if err != nil {
-		c.fail(fmt.Errorf("querying %s: %w", what, queryError(err)))
-		return nil
-	}
-
-	return results
-}
-
-func queryRows[T any](
-	ctx context.Context, tx *sql.Tx, sb *sqlbuilder.SelectBuilder, scan func(rows *sql.Rows) (T, error),
 ) ([]T, error) {
 	text, args := sb.Build()
 	rows, err := tx.QueryContext(ctx, text, args...)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("querying %s: %w", what, err)
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -66,41 +50,38 @@ func queryRows[T any](
 	for rows.Next() {
 		result, err := scan(rows)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("reading %s: %w", what, err)
 		}
 		results = append(results, result)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading %s: %w", what, err)
+	}
 
-	return results, rows.Err()
+	return results, nil
 }
 
 // errRelevanceWithoutSearch is returned for a list ordered by relevance with no search to be relevant to.
 var errRelevanceWithoutSearch = errors.New("relevance order needs a search")
 
-// valueCount is how many entries have value.
-type valueCount struct {
-	value string
-	n     int64
-}
-
-func scanValueCount(rows *sql.Rows) (valueCount, error) {
-	var count valueCount
-	err := rows.Scan(&count.value, &count.n)
-	return count, err
-}
-
-// letterCounts converts counts by sort letter, failing the reader if a stored letter is not one of the index's.
-func (c *catalogueReader) letterCounts(counts []valueCount) []domain.LetterCount {
-	letters := make([]domain.LetterCount, 0, len(counts))
-	for _, count := range counts {
-		letter, err := domain.ParseLetter(count.value)
-		if err != nil {
-			c.fail(fmt.Errorf("sort letter [%s]: %w", count.value, err))
-		}
-		letters = append(letters, domain.LetterCount{Letter: letter, Count: count.n})
+// letterCount returns the count of a stored sort letter, or an error if it is not one of the index's.
+func letterCount(letter string, count int64) (domain.LetterCount, error) {
+	parsed, err := domain.ParseLetter(letter)
+	if err != nil {
+		return domain.LetterCount{}, fmt.Errorf("sort letter [%s]: %w", letter, err)
 	}
 
-	return letters
+	return domain.LetterCount{Letter: parsed, Count: count}, nil
+}
+
+func scanLetterCount(rows *sql.Rows) (domain.LetterCount, error) {
+	var letter string
+	var count int64
+	if err := rows.Scan(&letter, &count); err != nil {
+		return domain.LetterCount{}, err
+	}
+
+	return letterCount(letter, count)
 }
 
 // letterTotal returns how many of the counted entries a list filtered by letter, if it is set, holds.
@@ -118,28 +99,32 @@ func letterTotal(counts []domain.LetterCount, letter *domain.Letter) int64 {
 // termGroup is the public terms of one facet a search filters on.
 type termGroup struct {
 	facet domain.Facet
-	ids   []uint64
+	ids   []int64
 }
 
-// termGroups resolves slugs to the public terms they name, affiliations or (if affiliations is false) terms of
-// any other facet, grouped by facet in the ENUM's order. If a slug names no such term, it fails the reader with
-// an UnknownTermError for the first such slug, in slugs' order.
-func (c *catalogueReader) termGroups(ctx context.Context, slugs []string, affiliations bool) []termGroup {
+// loadTermGroups resolves slugs to the public terms they name, affiliations or (if affiliations is false) terms
+// of any other facet, grouped by facet in the ENUM's order. If a slug names no such term, it returns an
+// UnknownTermError for the first such slug, in slugs' order.
+func loadTermGroups(
+	ctx context.Context, q *queries.Queries, slugs []string, affiliations bool,
+) ([]termGroup, error) {
 	if len(slugs) == 0 {
-		return nil
+		return nil, nil
 	}
-
-	rows := fetch(ctx, c, "terms", c.q.ListPublicTermsBySlug,
+	rows, err := q.ListPublicTermsBySlug(ctx,
 		queries.ListPublicTermsBySlugParams{Slugs: slugs, Affiliations: affiliations})
-	if c.err != nil {
-		return nil
+	if err != nil {
+		return nil, fmt.Errorf("fetching terms: %w", err)
 	}
 
 	var groups []termGroup
 	found := make(map[string]bool, len(rows))
 	for _, row := range rows {
 		found[row.Slug] = true
-		facet := enumOf[domain.Facet](c, row.Facet)
+		facet, err := enumOf[domain.Facet](row.Facet)
+		if err != nil {
+			return nil, err
+		}
 		if len(groups) == 0 || groups[len(groups)-1].facet != facet {
 			groups = append(groups, termGroup{facet: facet})
 		}
@@ -148,12 +133,11 @@ func (c *catalogueReader) termGroups(ctx context.Context, slugs []string, affili
 
 	for _, slug := range slugs {
 		if !found[slug] {
-			c.fail(&datasources.UnknownTermError{Slug: slug})
-			return nil
+			return nil, &datasources.UnknownTermError{Slug: slug}
 		}
 	}
 
-	return groups
+	return groups, nil
 }
 
 // booleanQuery returns the FULLTEXT boolean-mode query matching text with a word starting with each of tokens.
@@ -208,7 +192,7 @@ func matching(search domain.SearchQuery, texts ...searchedText) *sqlbuilder.Sele
 
 // taggedWith selects a row if the entity whose ID is the outer query's p.id is tagged, in table by its column
 // entityID, with a public term that is one of termIDs or a descendant of one.
-func taggedWith(table, entityID string, termIDs []uint64) *sqlbuilder.SelectBuilder {
+func taggedWith(table, entityID string, termIDs []int64) *sqlbuilder.SelectBuilder {
 	sb := sqlbuilder.MySQL.NewSelectBuilder()
 	return sb.Select("1").
 		From(table+" tag").

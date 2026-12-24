@@ -16,9 +16,10 @@ func (r *Repository) ListPublicCollections(
 	ctx context.Context, query datasources.CollectionQuery,
 ) (domain.CollectionList, error) {
 	var list domain.CollectionList
-	err := r.readOnly(ctx, func(c *catalogueReader) error {
-		list = c.collectionList(ctx, query)
-		return c.err
+	err := r.readOnly(ctx, func(q *queries.Queries) error {
+		var err error
+		list, err = loadCollectionList(ctx, q, query)
+		return err
 	})
 	if err != nil {
 		return domain.CollectionList{}, fmt.Errorf("listing public collections: %w", err)
@@ -27,9 +28,9 @@ func (r *Repository) ListPublicCollections(
 	return list, nil
 }
 
-func (c *catalogueReader) collectionList(
-	ctx context.Context, query datasources.CollectionQuery,
-) domain.CollectionList {
+func loadCollectionList(
+	ctx context.Context, q *queries.Queries, query datasources.CollectionQuery,
+) (domain.CollectionList, error) {
 	kinds := make([]queries.CollectionsKind, 0, len(query.Kinds))
 	for _, kind := range query.Kinds {
 		kinds = append(kinds, queries.CollectionsKind(kind))
@@ -40,20 +41,32 @@ func (c *catalogueReader) collectionList(
 		letter = sql.NullString{String: string(*query.Letter), Valid: true}
 	}
 
-	list := domain.CollectionList{Collections: []domain.CollectionSummary{}}
-	for _, row := range fetch(ctx, c, "collections", c.q.ListPublicCollections, queries.ListPublicCollectionsParams{
-		AnyKind: anyKind, Kinds: kinds, Letter: letter, Limit: query.Page.Limit, Offset: query.Page.Offset,
-	}) {
-		list.Collections = append(list.Collections, c.collectionSummary(c.signedID(row.ID), row.Name, row.Kind, row.Url))
+	rows, err := q.ListPublicCollections(ctx, queries.ListPublicCollectionsParams{
+		AnyKind: anyKind, Kinds: kinds, Letter: letter, Limit: query.Page.Limit, Offset: query.Page.Offset})
+	if err != nil {
+		return domain.CollectionList{}, fmt.Errorf("fetching collections: %w", err)
+	}
+	collections, err := convertRows(rows, func(row queries.ListPublicCollectionsRow) (domain.CollectionSummary, error) {
+		return collectionSummary(row.ID, row.Name, row.Kind, row.Url)
+	})
+	if err != nil {
+		return domain.CollectionList{}, err
 	}
 
-	var counts []valueCount
-	for _, row := range fetch(ctx, c, "collection counts", c.q.CountPublicCollectionsByLetter,
-		queries.CountPublicCollectionsByLetterParams{AnyKind: anyKind, Kinds: kinds}) {
-		counts = append(counts, valueCount{value: row.SortLetter, n: row.Count})
+	countRows, err := q.CountPublicCollectionsByLetter(ctx,
+		queries.CountPublicCollectionsByLetterParams{AnyKind: anyKind, Kinds: kinds})
+	if err != nil {
+		return domain.CollectionList{}, fmt.Errorf("fetching collection counts: %w", err)
 	}
-	list.Letters = c.letterCounts(counts)
-	list.Total = letterTotal(list.Letters, query.Letter)
+	letters, err := convertRows(countRows,
+		func(row queries.CountPublicCollectionsByLetterRow) (domain.LetterCount, error) {
+			return letterCount(row.SortLetter, row.Count)
+		})
+	if err != nil {
+		return domain.CollectionList{}, err
+	}
 
-	return list
+	return domain.CollectionList{
+		Collections: collections, Letters: letters, Total: letterTotal(letters, query.Letter),
+	}, nil
 }

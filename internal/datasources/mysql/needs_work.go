@@ -20,14 +20,14 @@ func (r *Repository) ListPublicNeedsWork(
 	}
 
 	var list domain.NeedsWorkList
-	err := r.readOnly(ctx, func(c *catalogueReader) error {
-		rows, err := c.q.ListPublicNeedsWork(ctx, params)
+	err := r.readOnly(ctx, func(q *queries.Queries) error {
+		rows, err := q.ListPublicNeedsWork(ctx, params)
 		if err != nil {
-			return fmt.Errorf("fetching entries: %w", queryError(err))
+			return fmt.Errorf("fetching entries: %w", err)
 		}
-		counts, err := c.q.CountPublicNeedsWork(ctx)
+		counts, err := q.CountPublicNeedsWork(ctx)
 		if err != nil {
-			return fmt.Errorf("fetching counts: %w", queryError(err))
+			return fmt.Errorf("fetching counts: %w", err)
 		}
 		list = needsWorkList(rows, counts, reason)
 		return nil

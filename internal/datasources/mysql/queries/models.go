@@ -1310,7 +1310,7 @@ func (e UsersRole) Valid() bool {
 }
 
 type Collection struct {
-	ID                uint64
+	ID                int64
 	Name              string
 	SortName          string
 	SortLetter        string
@@ -1322,7 +1322,7 @@ type Collection struct {
 }
 
 type ContactRequest struct {
-	ID               uint64
+	ID               int64
 	Kind             ContactRequestsKind
 	Name             sql.NullString
 	Email            sql.NullString
@@ -1336,7 +1336,7 @@ type ContactRequest struct {
 }
 
 type Event struct {
-	ID                uint64
+	ID                int64
 	Slug              string
 	Name              string
 	CurrentRevisionID sql.NullInt64
@@ -1345,7 +1345,7 @@ type Event struct {
 }
 
 type Link struct {
-	ID               uint64
+	ID               int64
 	Url              string
 	NormalizedUrl    string
 	Title            sql.NullString
@@ -1363,8 +1363,8 @@ type Link struct {
 }
 
 type LinkAttachment struct {
-	ID       uint64
-	LinkID   uint64
+	ID       int64
+	LinkID   int64
 	PieceID  sql.NullInt64
 	PersonID sql.NullInt64
 	Role     LinkAttachmentsRole
@@ -1372,7 +1372,7 @@ type LinkAttachment struct {
 }
 
 type ListedPerson struct {
-	ID                uint64
+	ID                int64
 	Slug              string
 	Name              string
 	SortName          string
@@ -1390,7 +1390,7 @@ type ListedPerson struct {
 
 type NeedsWork struct {
 	EntityType       string
-	ID               uint64
+	ID               int64
 	Slug             string
 	Title            string
 	SortKey          string
@@ -1401,8 +1401,8 @@ type NeedsWork struct {
 }
 
 type Performance struct {
-	ID                  uint64
-	LinkID              uint64
+	ID                  int64
+	LinkID              int64
 	PieceID             sql.NullInt64
 	EventID             sql.NullInt64
 	Year                sql.NullInt16
@@ -1413,13 +1413,13 @@ type Performance struct {
 }
 
 type PerformancePerformer struct {
-	PerformanceID uint64
-	PersonID      uint64
+	PerformanceID int64
+	PersonID      int64
 	Position      uint16
 }
 
 type Person struct {
-	ID                uint64
+	ID                int64
 	Slug              string
 	Name              string
 	SortName          string
@@ -1436,24 +1436,24 @@ type Person struct {
 }
 
 type PersonAffiliation struct {
-	PersonID uint64
-	TermID   uint64
+	PersonID int64
+	TermID   int64
 }
 
 type PersonAlias struct {
-	ID       uint64
-	PersonID uint64
+	ID       int64
+	PersonID int64
 	Name     string
 	Kind     PersonAliasesKind
 }
 
 type PersonRole struct {
-	PersonID uint64
+	PersonID int64
 	Role     PersonRolesRole
 }
 
 type Piece struct {
-	ID                    uint64
+	ID                    int64
 	Slug                  string
 	Title                 string
 	SortTitle             string
@@ -1472,15 +1472,15 @@ type Piece struct {
 }
 
 type PieceAlias struct {
-	ID      uint64
-	PieceID uint64
+	ID      int64
+	PieceID int64
 	Text    string
 	Kind    PieceAliasesKind
 }
 
 type PieceCredit struct {
-	ID          uint64
-	PieceID     uint64
+	ID          int64
+	PieceID     int64
 	PersonID    sql.NullInt64
 	Role        PieceCreditsRole
 	Attribution PieceCreditsAttribution
@@ -1489,14 +1489,14 @@ type PieceCredit struct {
 }
 
 type PieceTerm struct {
-	PieceID  uint64
-	TermID   uint64
+	PieceID  int64
+	TermID   int64
 	Position uint16
 }
 
 type PublicLinkAttachment struct {
-	ID       uint64
-	LinkID   uint64
+	ID       int64
+	LinkID   int64
 	PieceID  sql.NullInt64
 	PersonID sql.NullInt64
 	Role     LinkAttachmentsRole
@@ -1504,7 +1504,7 @@ type PublicLinkAttachment struct {
 }
 
 type PublicTerm struct {
-	ID                   uint64
+	ID                   int64
 	Facet                TermsFacet
 	Name                 string
 	DisplayName          string
@@ -1519,7 +1519,7 @@ type PublicTerm struct {
 }
 
 type Revision struct {
-	ID             uint64
+	ID             int64
 	EntityType     RevisionsEntityType
 	EntityID       sql.NullInt64
 	BaseRevisionID sql.NullInt64
@@ -1535,13 +1535,13 @@ type Revision struct {
 }
 
 type RevisionContributor struct {
-	RevisionID uint64
+	RevisionID int64
 	Position   uint16
 	Name       string
 }
 
 type Term struct {
-	ID                   uint64
+	ID                   int64
 	Facet                TermsFacet
 	Name                 string
 	DisplayName          string
@@ -1556,8 +1556,8 @@ type Term struct {
 }
 
 type TermAncestor struct {
-	AncestorID   uint64
-	DescendantID uint64
+	AncestorID   int64
+	DescendantID int64
 	Depth        uint8
 }
 

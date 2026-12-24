@@ -2,11 +2,8 @@ package mysql
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"fmt"
 
-	"github.com/jbeshir/bardic-torch/internal/datasources"
 	"github.com/jbeshir/bardic-torch/internal/datasources/mysql/queries"
 	"github.com/jbeshir/bardic-torch/internal/domain"
 )
@@ -21,14 +18,21 @@ func (r *Repository) ListPublicTerms(ctx context.Context, facet *domain.Facet) (
 	}
 
 	var terms []domain.TermListItem
-	err := r.readOnly(ctx, func(c *catalogueReader) error {
-		rows := fetch(ctx, c, "terms", c.q.ListPublicTerms, params)
-		ids := make([]uint64, 0, len(rows))
+	err := r.readOnly(ctx, func(q *queries.Queries) error {
+		rows, err := q.ListPublicTerms(ctx, params)
+		if err != nil {
+			return fmt.Errorf("fetching terms: %w", err)
+		}
+		ids := make([]int64, 0, len(rows))
 		for _, row := range rows {
 			ids = append(ids, row.ID)
 		}
-		terms = c.termTree(rows, c.termCounts(ctx, ids))
-		return c.err
+		counts, err := loadTermCounts(ctx, q, ids)
+		if err != nil {
+			return err
+		}
+		terms, err = termTree(rows, counts)
+		return err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("listing public terms: %w", err)
@@ -41,9 +45,10 @@ func (r *Repository) ListPublicTerms(ctx context.Context, facet *domain.Facet) (
 // datasources.ErrNotFound if no public term has the slug.
 func (r *Repository) GetPublicTerm(ctx context.Context, slug string, members domain.Page) (domain.Term, error) {
 	var term domain.Term
-	err := r.readOnly(ctx, func(c *catalogueReader) error {
-		term = c.term(ctx, slug, members)
-		return c.err
+	err := r.readOnly(ctx, func(q *queries.Queries) error {
+		var err error
+		term, err = loadTerm(ctx, q, slug, members)
+		return err
 	})
 	if err != nil {
 		return domain.Term{}, fmt.Errorf("getting public term [%s]: %w", slug, err)
@@ -54,9 +59,9 @@ func (r *Repository) GetPublicTerm(ctx context.Context, slug string, members dom
 
 // termTree orders rows, which are ordered by facet, position, display name and ID, so that each term comes
 // right after its parent and its earlier siblings' subtrees, with its counts.
-func (c *catalogueReader) termTree(
-	rows []queries.ListPublicTermsRow, counts map[uint64]domain.TermCounts,
-) []domain.TermListItem {
+func termTree(
+	rows []queries.ListPublicTermsRow, counts map[int64]domain.TermCounts,
+) ([]domain.TermListItem, error) {
 	listed := make(map[string]bool, len(rows))
 	for _, row := range rows {
 		listed[row.Slug] = true
@@ -72,17 +77,11 @@ func (c *catalogueReader) termTree(
 		}
 	}
 
-	terms := make([]domain.TermListItem, 0, len(rows))
+	ordered := make([]queries.ListPublicTermsRow, 0, len(rows))
 	var visit func(i int)
 	visit = func(i int) {
-		row := rows[i]
-		terms = append(terms, domain.TermListItem{
-			TermSummary: c.termSummary(row.Slug, row.Facet, row.DisplayName),
-			Name:        row.Name,
-			ParentSlug:  stringPtr(row.ParentSlug),
-			TermCounts:  counts[row.ID],
-		})
-		for _, child := range children[row.Slug] {
+		ordered = append(ordered, rows[i])
+		for _, child := range children[rows[i].Slug] {
 			visit(child)
 		}
 	}
@@ -90,102 +89,122 @@ func (c *catalogueReader) termTree(
 		visit(root)
 	}
 
-	return terms
+	return convertRows(ordered, func(row queries.ListPublicTermsRow) (domain.TermListItem, error) {
+		summary, err := termSummary(row.Slug, row.Facet, row.DisplayName)
+		return domain.TermListItem{
+			TermSummary: summary,
+			Name:        row.Name,
+			ParentSlug:  stringPtr(row.ParentSlug),
+			TermCounts:  counts[row.ID],
+		}, err
+	})
 }
 
-func (c *catalogueReader) term(ctx context.Context, slug string, members domain.Page) domain.Term {
-	row, err := c.q.GetPublicTerm(ctx, slug)
-	if errors.Is(err, sql.ErrNoRows) {
-		c.fail(datasources.ErrNotFound)
-		return domain.Term{}
-	}
+func loadTerm(ctx context.Context, q *queries.Queries, slug string, members domain.Page) (domain.Term, error) {
+	row, err := q.GetPublicTerm(ctx, slug)
 	if err != nil {
-		c.fail(fmt.Errorf("fetching term: %w", err))
-		return domain.Term{}
+		return domain.Term{}, lookupError("term", err)
 	}
 
-	term := domain.Term{
-		TermSummary:   c.termSummary(row.Slug, row.Facet, row.DisplayName),
-		UpdatedAt:     row.UpdatedAt,
-		Name:          row.Name,
-		DescriptionMD: stringPtr(row.DescriptionMd),
-		Ancestors:     c.termAncestors(fetch(ctx, c, "ancestors", c.q.ListTermAncestors, row.ID)),
+	term := domain.Term{UpdatedAt: row.UpdatedAt, Name: row.Name, DescriptionMD: stringPtr(row.DescriptionMd)}
+	if term.TermSummary, err = termSummary(row.Slug, row.Facet, row.DisplayName); err != nil {
+		return domain.Term{}, err
 	}
-	children := fetch(ctx, c, "children", c.q.ListPublicTermChildren, c.nullID(row.ID))
-	ids := []uint64{row.ID}
-	for _, child := range children {
-		ids = append(ids, child.ID)
+	if term.Ancestors, err = loadTermAncestors(ctx, q, row.ID); err != nil {
+		return domain.Term{}, err
 	}
-	counts := c.termCounts(ctx, ids)
-	term.TermCounts = counts[row.ID]
-	term.Children = c.termChildren(children, counts)
-
+	if term.TermCounts, term.Children, err = loadTermChildren(ctx, q, row.ID); err != nil {
+		return domain.Term{}, err
+	}
 	if row.RelatedSlug.Valid {
-		related := c.termSummary(row.RelatedSlug.String, row.RelatedFacet.TermsFacet, row.RelatedDisplayName.String)
+		related, err := termSummary(row.RelatedSlug.String, row.RelatedFacet.TermsFacet, row.RelatedDisplayName.String)
+		if err != nil {
+			return domain.Term{}, err
+		}
 		term.RelatedAffiliation = &related
 	}
-
 	if term.Facet == domain.FacetAffiliation {
-		term.Persons = c.termPersons(fetch(ctx, c, "persons", c.q.ListPublicTermPersons,
-			queries.ListPublicTermPersonsParams{TermID: row.ID, Limit: members.Limit, Offset: members.Offset}))
+		term.Persons, err = loadTermPersons(ctx, q, row.ID, members)
 	} else {
-		term.Pieces = c.termPieces(ctx, fetch(ctx, c, "pieces", c.q.ListPublicTermPieces,
-			queries.ListPublicTermPiecesParams{TermID: row.ID, Limit: members.Limit, Offset: members.Offset}))
+		term.Pieces, err = loadTermPieces(ctx, q, row.ID, members)
+	}
+	if err != nil {
+		return domain.Term{}, err
 	}
 
-	return term
+	return term, nil
 }
 
-func (c *catalogueReader) termAncestors(rows []queries.ListTermAncestorsRow) []domain.TermSummary {
-	ancestors := make([]domain.TermSummary, 0, len(rows))
+func loadTermAncestors(ctx context.Context, q *queries.Queries, termID int64) ([]domain.TermSummary, error) {
+	rows, err := q.ListTermAncestors(ctx, termID)
+	if err != nil {
+		return nil, fmt.Errorf("fetching ancestors: %w", err)
+	}
+
+	return convertRows(rows, func(row queries.ListTermAncestorsRow) (domain.TermSummary, error) {
+		return termSummary(row.Slug, row.Facet, row.DisplayName)
+	})
+}
+
+// loadTermChildren returns the counts of a term, and its children with theirs.
+func loadTermChildren(
+	ctx context.Context, q *queries.Queries, termID int64,
+) (domain.TermCounts, []domain.TermChild, error) {
+	rows, err := q.ListPublicTermChildren(ctx, someID(termID))
+	if err != nil {
+		return domain.TermCounts{}, nil, fmt.Errorf("fetching children: %w", err)
+	}
+	ids := []int64{termID}
 	for _, row := range rows {
-		ancestors = append(ancestors, c.termSummary(row.Slug, row.Facet, row.DisplayName))
+		ids = append(ids, row.ID)
 	}
+	counts, err := loadTermCounts(ctx, q, ids)
+	if err != nil {
+		return domain.TermCounts{}, nil, err
+	}
+	children, err := convertRows(rows, func(row queries.ListPublicTermChildrenRow) (domain.TermChild, error) {
+		summary, err := termSummary(row.Slug, row.Facet, row.DisplayName)
+		return domain.TermChild{Term: summary, TermCounts: counts[row.ID]}, err
+	})
 
-	return ancestors
+	return counts[termID], children, err
 }
 
-func (c *catalogueReader) termChildren(
-	rows []queries.ListPublicTermChildrenRow, counts map[uint64]domain.TermCounts,
-) []domain.TermChild {
-	children := make([]domain.TermChild, 0, len(rows))
-	for _, row := range rows {
-		children = append(children, domain.TermChild{
-			Term:       c.termSummary(row.Slug, row.Facet, row.DisplayName),
-			TermCounts: counts[row.ID],
-		})
+func loadTermPieces(
+	ctx context.Context, q *queries.Queries, termID int64, page domain.Page,
+) ([]domain.PieceSummary, error) {
+	rows, err := q.ListPublicTermPieces(ctx,
+		queries.ListPublicTermPiecesParams{TermID: termID, Limit: page.Limit, Offset: page.Offset})
+	if err != nil {
+		return nil, fmt.Errorf("fetching pieces: %w", err)
 	}
-
-	return children
-}
-
-func (c *catalogueReader) termPieces(
-	ctx context.Context, rows []queries.ListPublicTermPiecesRow,
-) []domain.PieceSummary {
 	slugs := make([]string, 0, len(rows))
 	for _, row := range rows {
 		slugs = append(slugs, row.Slug)
 	}
-	creditNames := c.creditNames(ctx, slugs)
-
-	pieces := make([]domain.PieceSummary, 0, len(rows))
-	for _, row := range rows {
-		pieces = append(pieces, c.pieceSummary(creditNames, row.Slug, row.Title, row.Kind, row.ConservationStatus,
-			row.IsStub))
+	creditNames, err := loadCreditNames(ctx, q, slugs)
+	if err != nil {
+		return nil, err
 	}
 
-	return pieces
+	return convertRows(rows, func(row queries.ListPublicTermPiecesRow) (domain.PieceSummary, error) {
+		return pieceSummary(creditNames, row.Slug, row.Title, row.Kind, row.ConservationStatus, row.IsStub)
+	})
 }
 
-func (c *catalogueReader) termPersons(rows []queries.ListPublicTermPersonsRow) []domain.PersonSummary {
-	persons := make([]domain.PersonSummary, 0, len(rows))
-	for _, row := range rows {
-		persons = append(persons, domain.PersonSummary{
-			Slug: row.Slug, Name: row.Name, Kind: enumOf[domain.PersonKind](c, row.Kind), IsStub: row.IsStub,
-		})
+func loadTermPersons(
+	ctx context.Context, q *queries.Queries, termID int64, page domain.Page,
+) ([]domain.PersonSummary, error) {
+	rows, err := q.ListPublicTermPersons(ctx,
+		queries.ListPublicTermPersonsParams{TermID: termID, Limit: page.Limit, Offset: page.Offset})
+	if err != nil {
+		return nil, fmt.Errorf("fetching persons: %w", err)
 	}
 
-	return persons
+	return convertRows(rows, func(row queries.ListPublicTermPersonsRow) (domain.PersonSummary, error) {
+		kind, err := enumOf[domain.PersonKind](row.Kind)
+		return domain.PersonSummary{Slug: row.Slug, Name: row.Name, Kind: kind, IsStub: row.IsStub}, err
+	})
 }
 
 // Members a term count row counts, as ListPublicTermCounts labels them.
@@ -194,16 +213,20 @@ const (
 	termCountPersons = "person"
 )
 
-// termCounts returns the counts of the public terms with ids, by ID. A term with no members has no row, and so
-// counts of 0. It runs no statement for no IDs.
-func (c *catalogueReader) termCounts(ctx context.Context, ids []uint64) map[uint64]domain.TermCounts {
-	counts := make(map[uint64]domain.TermCounts, len(ids))
+// loadTermCounts returns the counts of the public terms with ids, by ID. A term with no members has no row, and
+// so counts of 0. It runs no statement for no IDs.
+func loadTermCounts(ctx context.Context, q *queries.Queries, ids []int64) (map[int64]domain.TermCounts, error) {
+	counts := make(map[int64]domain.TermCounts, len(ids))
 	if len(ids) == 0 {
-		return counts
+		return counts, nil
+	}
+	rows, err := q.ListPublicTermCounts(ctx,
+		queries.ListPublicTermCountsParams{PieceTermIds: ids, PersonTermIds: ids})
+	if err != nil {
+		return nil, fmt.Errorf("fetching term counts: %w", err)
 	}
 
-	for _, row := range fetch(ctx, c, "term counts", c.q.ListPublicTermCounts,
-		queries.ListPublicTermCountsParams{PieceTermIds: ids, PersonTermIds: ids}) {
+	for _, row := range rows {
 		count := counts[row.TermID]
 		switch row.Member {
 		case termCountPieces:
@@ -211,10 +234,10 @@ func (c *catalogueReader) termCounts(ctx context.Context, ids []uint64) map[uint
 		case termCountPersons:
 			count.PersonCount = row.N
 		default:
-			c.fail(fmt.Errorf("unexpected term count member [%s]", row.Member))
+			return nil, fmt.Errorf("unexpected term count member [%s]", row.Member)
 		}
 		counts[row.TermID] = count
 	}
 
-	return counts
+	return counts, nil
 }

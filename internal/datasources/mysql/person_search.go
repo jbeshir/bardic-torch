@@ -22,9 +22,10 @@ func (r *Repository) ListPublicPersons(
 	ctx context.Context, query datasources.PersonQuery,
 ) (domain.PersonList, error) {
 	var list domain.PersonList
-	err := r.readOnly(ctx, func(c *catalogueReader) error {
-		list = c.personList(ctx, query)
-		return c.err
+	err := r.readOnlyTx(ctx, func(tx queries.DBTX) error {
+		var err error
+		list, err = searchPersons(ctx, tx, query)
+		return err
 	})
 	if err != nil {
 		return domain.PersonList{}, fmt.Errorf("listing public persons: %w", err)
@@ -33,32 +34,38 @@ func (r *Repository) ListPublicPersons(
 	return list, nil
 }
 
-func (c *catalogueReader) personList(ctx context.Context, query datasources.PersonQuery) domain.PersonList {
+func searchPersons(
+	ctx context.Context, tx queries.DBTX, query datasources.PersonQuery,
+) (domain.PersonList, error) {
 	if query.Sort == domain.PersonSortRelevance && query.Search == nil {
-		c.fail(errRelevanceWithoutSearch)
-		return domain.PersonList{}
+		return domain.PersonList{}, errRelevanceWithoutSearch
 	}
 
 	search := personSearch{query: query}
 	if query.AffiliationSlug != nil {
-		groups := c.termGroups(ctx, []string{*query.AffiliationSlug}, true)
-		if c.err != nil {
-			return domain.PersonList{}
+		groups, err := loadTermGroups(ctx, queries.New(tx), []string{*query.AffiliationSlug}, true)
+		if err != nil {
+			return domain.PersonList{}, err
 		}
 		// The slug names one term, so it resolves to one group.
 		search.affiliationIDs = groups[0].ids
 	}
+	persons, err := search.items(ctx, tx)
+	if err != nil {
+		return domain.PersonList{}, err
+	}
+	letters, err := search.letterCounts(ctx, tx)
+	if err != nil {
+		return domain.PersonList{}, err
+	}
 
-	list := domain.PersonList{Persons: c.personSearchItems(ctx, search), Letters: c.personLetterCounts(ctx, search)}
-	list.Total = letterTotal(list.Letters, query.Letter)
-
-	return list
+	return domain.PersonList{Persons: persons, Letters: letters, Total: letterTotal(letters, query.Letter)}, nil
 }
 
 // personSearch is a person search whose affiliation, if any, is resolved to affiliationIDs.
 type personSearch struct {
 	query          datasources.PersonQuery
-	affiliationIDs []uint64
+	affiliationIDs []int64
 }
 
 // from returns a SELECT, without its columns, of the persons p matching every filter of the search. If the search
@@ -100,15 +107,15 @@ func (ps personSearch) from() *sqlbuilder.SelectBuilder {
 	return sb
 }
 
-// personSearchItems returns the page of matching persons, by score if by relevance, then sort name and ID.
-func (c *catalogueReader) personSearchItems(ctx context.Context, search personSearch) []domain.PersonSummary {
-	sb := search.from().Select("p.slug", "p.name", "p.kind", "p.status", "p.is_stub")
-	if search.query.Sort == domain.PersonSortRelevance {
+// items returns the page of matching persons, by score if by relevance, then sort name and ID.
+func (ps personSearch) items(ctx context.Context, tx queries.DBTX) ([]domain.PersonSummary, error) {
+	sb := ps.from().Select("p.slug", "p.name", "p.kind", "p.status", "p.is_stub")
+	if ps.query.Sort == domain.PersonSortRelevance {
 		sb.OrderBy("m.score DESC")
 	}
-	sb.OrderBy("p.sort_name", "p.id").Limit(int(search.query.Page.Limit)).Offset(int(search.query.Page.Offset))
+	sb.OrderBy("p.sort_name", "p.id").Limit(int(ps.query.Page.Limit)).Offset(int(ps.query.Page.Offset))
 
-	return selectRows(ctx, c, "persons", sb, func(rows *sql.Rows) (domain.PersonSummary, error) {
+	return selectRows(ctx, tx, "persons", sb, func(rows *sql.Rows) (domain.PersonSummary, error) {
 		var slug, name string
 		var kind queries.PersonsKind
 		var status queries.PersonsStatus
@@ -116,15 +123,17 @@ func (c *catalogueReader) personSearchItems(ctx context.Context, search personSe
 		if err := rows.Scan(&slug, &name, &kind, &status, &isStub); err != nil {
 			return domain.PersonSummary{}, err
 		}
-		return domain.PersonSummary{Slug: slug, Name: name, Kind: enumOf[domain.PersonKind](c, kind),
-			IsStub: domain.PersonIsStub(isStub, enumOf[domain.PersonStatus](c, status))}, nil
+		person, err := personSummary(slug, name, kind, isStub, status)
+		// The list shows a person who prefers no page as a stub, but links to them.
+		person.NoLink = false
+		return person, err
 	})
 }
 
-// personLetterCounts counts the matching persons by sort letter, ignoring the search's letter.
-func (c *catalogueReader) personLetterCounts(ctx context.Context, search personSearch) []domain.LetterCount {
-	search.query.Letter = nil
-	sb := search.from().Select("p.sort_letter", "COUNT(*)").GroupBy("p.sort_letter").OrderBy("p.sort_letter")
+// letterCounts counts the matching persons by sort letter, ignoring the search's letter.
+func (ps personSearch) letterCounts(ctx context.Context, tx queries.DBTX) ([]domain.LetterCount, error) {
+	ps.query.Letter = nil
+	sb := ps.from().Select("p.sort_letter", "COUNT(*)").GroupBy("p.sort_letter").OrderBy("p.sort_letter")
 
-	return c.letterCounts(selectRows(ctx, c, "person counts", sb, scanValueCount))
+	return selectRows(ctx, tx, "person counts", sb, scanLetterCount)
 }

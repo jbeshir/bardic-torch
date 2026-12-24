@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"math"
 
 	"github.com/jbeshir/bardic-torch/internal/datasources"
 	"github.com/jbeshir/bardic-torch/internal/datasources/mysql/queries"
@@ -17,9 +16,10 @@ import (
 // entities, references to them and hidden links are filtered out in SQL.
 func (r *Repository) GetPublicPiece(ctx context.Context, slug string) (domain.Piece, error) {
 	var piece domain.Piece
-	err := r.readOnly(ctx, func(c *catalogueReader) error {
-		piece = c.piece(ctx, slug)
-		return c.err
+	err := r.readOnly(ctx, func(q *queries.Queries) error {
+		var err error
+		piece, err = loadPiece(ctx, q, slug)
+		return err
 	})
 	if err != nil {
 		return domain.Piece{}, fmt.Errorf("getting public piece [%s]: %w", slug, err)
@@ -32,9 +32,10 @@ func (r *Repository) GetPublicPiece(ctx context.Context, slug string) (domain.Pi
 // the slug. The profile of a person who prefers not to have a page is not read at all.
 func (r *Repository) GetPublicPerson(ctx context.Context, slug string) (domain.Person, error) {
 	var person domain.Person
-	err := r.readOnly(ctx, func(c *catalogueReader) error {
-		person = c.person(ctx, slug)
-		return c.err
+	err := r.readOnly(ctx, func(q *queries.Queries) error {
+		var err error
+		person, err = loadPerson(ctx, q, slug)
+		return err
 	})
 	if err != nil {
 		return domain.Person{}, fmt.Errorf("getting public person [%s]: %w", slug, err)
@@ -43,17 +44,22 @@ func (r *Repository) GetPublicPerson(ctx context.Context, slug string) (domain.P
 	return person, nil
 }
 
-// readOnly runs f with a catalogueReader in a read-only transaction, so that the several queries of one read
-// see one consistent snapshot.
-func (r *Repository) readOnly(ctx context.Context, f func(c *catalogueReader) error) error {
+// readOnly runs f with the queries of one read-only transaction, so that the several queries of one read see one
+// consistent snapshot. If the server stops one for running too long, the error wraps datasources.ErrQueryTimeout.
+func (r *Repository) readOnly(ctx context.Context, f func(q *queries.Queries) error) error {
+	return r.readOnlyTx(ctx, func(tx queries.DBTX) error { return f(queries.New(tx)) })
+}
+
+// readOnlyTx is readOnly for the searches, which also run statements sqlc cannot express.
+func (r *Repository) readOnlyTx(ctx context.Context, f func(tx queries.DBTX) error) error {
 	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return fmt.Errorf("beginning read-only transaction: %w", unavailableIfDisconnected(err))
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if err := f(&catalogueReader{q: r.queries.WithTx(tx), tx: tx}); err != nil {
-		return err
+	if err := f(tx); err != nil {
+		return queryError(err)
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("committing read-only transaction: %w", err)
@@ -62,55 +68,32 @@ func (r *Repository) readOnly(ctx context.Context, f func(c *catalogueReader) er
 	return nil
 }
 
-// catalogueReader runs the queries of one catalogue read and converts their rows to domain types. It keeps the
-// first error, from a query or an unknown ENUM value, in err; once it has failed, fetch runs no more queries,
-// and the caller checks err once at the end.
-type catalogueReader struct {
-	q *queries.Queries
-	// tx runs the searches, which sqlc cannot express.
-	tx  *sql.Tx
-	err error
-}
-
-func (c *catalogueReader) fail(err error) {
-	if c.err == nil {
-		c.err = err
-	}
-}
-
-// fetch returns query(ctx, arg), or the zero value if the reader has failed or the query fails.
-func fetch[A, T any](
-	ctx context.Context, c *catalogueReader, what string, query func(context.Context, A) (T, error), arg A,
-) T {
-	var zero T
-	if c.err != nil {
-		return zero
+// lookupError returns datasources.ErrNotFound for no rows, and err described otherwise.
+func lookupError(what string, err error) error {
+	if errors.Is(err, sql.ErrNoRows) {
+		return datasources.ErrNotFound
 	}
 
-	value, err := query(ctx, arg)
-	if err != nil {
-		c.fail(fmt.Errorf("fetching %s: %w", what, queryError(err)))
-		return zero
-	}
-
-	return value
+	return fmt.Errorf("fetching %s: %w", what, err)
 }
 
-// signedID returns id as the signed type sqlc gives nullable ID columns and the API gives collection IDs.
-// Auto-increment IDs never reach math.MaxInt64, so the check only guards the conversion.
-func (c *catalogueReader) signedID(id uint64) int64 {
-	if id > math.MaxInt64 {
-		c.fail(fmt.Errorf("ID [%d] out of range", id))
-		return 0
+// convertRows converts each of rows, stopping at the first error. The result of no rows is empty, not nil.
+func convertRows[R, T any](rows []R, convert func(R) (T, error)) ([]T, error) {
+	converted := make([]T, 0, len(rows))
+	for _, row := range rows {
+		value, err := convert(row)
+		if err != nil {
+			return nil, err
+		}
+		converted = append(converted, value)
 	}
 
-	return int64(id)
+	return converted, nil
 }
 
-// nullID returns id as the type sqlc gives nullable ID columns and their parameters. If the conversion fails,
-// so does the reader, which then runs no more queries.
-func (c *catalogueReader) nullID(id uint64) sql.NullInt64 {
-	return sql.NullInt64{Int64: c.signedID(id), Valid: true}
+// someID returns an ID as the type of the nullable ID columns.
+func someID(id int64) sql.NullInt64 {
+	return sql.NullInt64{Int64: id, Valid: true}
 }
 
 // dbEnum is an ENUM column type generated by sqlc.
@@ -119,67 +102,72 @@ type dbEnum interface {
 	Valid() bool
 }
 
-// enumOf converts an ENUM value read from the database to its domain type, failing the read with
+// enumOf converts an ENUM value read from the database to its domain type, returning an error wrapping
 // domain.ErrUnknownEnumValue if the value is not one this release knows: one a newer release wrote before a
 // rollback. The read fails rather than serve a value outside the API's contract. The value must be known to both
 // the column's type and the domain type, so that converting a column to the wrong domain type fails too.
-func enumOf[D domain.Enum, E dbEnum](c *catalogueReader, value E) D {
+func enumOf[D domain.Enum, E dbEnum](value E) (D, error) {
 	converted := D(value)
 	if !value.Valid() || !converted.Valid() {
-		c.fail(fmt.Errorf("%w [%s] of %T as %T", domain.ErrUnknownEnumValue, string(value), value, converted))
+		return "", fmt.Errorf("%w [%s] of %T as %T", domain.ErrUnknownEnumValue, string(value), value, converted)
 	}
 
-	return converted
+	return converted, nil
 }
 
-// nullEnumOf is enumOf for a nullable column, returning nil for NULL.
-func nullEnumOf[D domain.Enum, E dbEnum](c *catalogueReader, value E, valid bool) *D {
-	if !valid {
-		return nil
-	}
-	converted := enumOf[D](c, value)
-
-	return &converted
-}
-
-func (c *catalogueReader) piece(ctx context.Context, slug string) domain.Piece {
-	row, err := c.q.GetPublicPiece(ctx, slug)
-	if errors.Is(err, sql.ErrNoRows) {
-		c.fail(datasources.ErrNotFound)
-		return domain.Piece{}
-	}
+func loadPiece(ctx context.Context, q *queries.Queries, slug string) (domain.Piece, error) {
+	row, err := q.GetPublicPiece(ctx, slug)
 	if err != nil {
-		c.fail(fmt.Errorf("fetching piece: %w", err))
-		return domain.Piece{}
+		return domain.Piece{}, lookupError("piece", err)
 	}
-	key := c.nullID(row.ID)
-
+	creditNames, err := loadCreditNames(ctx, q, []string{row.Slug})
+	if err != nil {
+		return domain.Piece{}, err
+	}
 	piece := domain.Piece{
-		PieceSummary: c.pieceSummary(c.creditNames(ctx, []string{row.Slug}), row.Slug, row.Title, row.Kind,
-			row.ConservationStatus, row.IsStub),
 		UpdatedAt:        row.UpdatedAt,
 		NotesMD:          stringPtr(row.NotesMd),
 		VersionNotesMD:   stringPtr(row.VersionNotesMd),
-		LicensingStatus:  enumOf[domain.LicensingStatus](c, row.LicensingStatus),
 		LicensingNotesMD: stringPtr(row.LicensingNotesMd),
-		Aliases:          c.pieceAliases(fetch(ctx, c, "aliases", c.q.ListPieceAliases, row.ID)),
-		Terms:            c.pieceTerms(fetch(ctx, c, "terms", c.q.ListPublicPieceTerms, row.ID)),
-		Credits:          c.pieceCredits(fetch(ctx, c, "credits", c.q.ListPublicPieceCredits, row.ID)),
-		Links:            c.pieceLinks(ctx, key),
+	}
+	piece.PieceSummary, err = pieceSummary(creditNames, row.Slug, row.Title, row.Kind, row.ConservationStatus,
+		row.IsStub)
+	if err != nil {
+		return domain.Piece{}, err
+	}
+	if piece.LicensingStatus, err = enumOf[domain.LicensingStatus](row.LicensingStatus); err != nil {
+		return domain.Piece{}, err
+	}
+	if piece.Aliases, err = loadPieceAliases(ctx, q, row.ID); err != nil {
+		return domain.Piece{}, err
+	}
+	if piece.Terms, err = loadPieceTerms(ctx, q, row.ID); err != nil {
+		return domain.Piece{}, err
+	}
+	if piece.Credits, err = loadPieceCredits(ctx, q, row.ID); err != nil {
+		return domain.Piece{}, err
+	}
+	if piece.Links, err = loadPieceLinks(ctx, q, row.ID); err != nil {
+		return domain.Piece{}, err
 	}
 
-	return piece
+	return piece, nil
 }
 
 // maxCreditNames is how many credited persons a piece summary names.
 const maxCreditNames = 5
 
-// creditNames returns the names of up to five public persons credited on each of the pieces with slugs, in credit
-// order and without repeats, by piece slug.
-func (c *catalogueReader) creditNames(ctx context.Context, slugs []string) map[string][]string {
+// loadCreditNames returns the names of up to five public persons credited on each of the pieces with slugs, in
+// credit order and without repeats, by piece slug.
+func loadCreditNames(ctx context.Context, q *queries.Queries, slugs []string) (map[string][]string, error) {
+	rows, err := q.ListPieceCreditNames(ctx, slugs)
+	if err != nil {
+		return nil, fmt.Errorf("fetching credit names: %w", err)
+	}
+
 	names := make(map[string][]string)
 	seen := make(map[[2]string]bool)
-	for _, row := range fetch(ctx, c, "credit names", c.q.ListPieceCreditNames, slugs) {
+	for _, row := range rows {
 		key := [2]string{row.PieceSlug, row.PersonSlug}
 		if seen[key] || len(names[row.PieceSlug]) == maxCreditNames {
 			continue
@@ -188,37 +176,87 @@ func (c *catalogueReader) creditNames(ctx context.Context, slugs []string) map[s
 		names[row.PieceSlug] = append(names[row.PieceSlug], row.PersonName)
 	}
 
-	return names
+	return names, nil
 }
 
 // pieceSummary returns a public piece's summary, with its credit names among creditNames (by piece slug).
-func (c *catalogueReader) pieceSummary(
+func pieceSummary(
 	creditNames map[string][]string, slug, title string, kind queries.PiecesKind,
 	status queries.PiecesConservationStatus, isStub bool,
-) domain.PieceSummary {
+) (domain.PieceSummary, error) {
+	domainKind, err := enumOf[domain.PieceKind](kind)
+	if err != nil {
+		return domain.PieceSummary{}, err
+	}
+	conservationStatus, err := enumOf[domain.ConservationStatus](status)
+	if err != nil {
+		return domain.PieceSummary{}, err
+	}
+
 	return domain.PieceSummary{
 		Slug:               slug,
 		Title:              title,
-		Kind:               enumOf[domain.PieceKind](c, kind),
+		Kind:               domainKind,
 		CreditNames:        creditNames[slug],
-		ConservationStatus: enumOf[domain.ConservationStatus](c, status),
+		ConservationStatus: conservationStatus,
 		IsStub:             isStub,
+	}, nil
+}
+
+// optionalPieceSummary is pieceSummary for LEFT JOINed columns, returning nil if there is no piece.
+func optionalPieceSummary(
+	creditNames map[string][]string, slug, title sql.NullString, kind queries.NullPiecesKind,
+	status queries.NullPiecesConservationStatus, isStub sql.NullBool,
+) (*domain.PieceSummary, error) {
+	if !slug.Valid {
+		return nil, nil
 	}
+	summary, err := pieceSummary(creditNames, slug.String, title.String, kind.PiecesKind,
+		status.PiecesConservationStatus, isStub.Bool)
+	if err != nil {
+		return nil, err
+	}
+
+	return &summary, nil
 }
 
 // personSummary returns the summary of a public person where another entity refers to them: one who prefers no
 // page is a stub, named without a link.
-func (c *catalogueReader) personSummary(
+func personSummary(
 	slug, name string, kind queries.PersonsKind, isStub bool, status queries.PersonsStatus,
-) domain.PersonSummary {
-	s := enumOf[domain.PersonStatus](c, status)
+) (domain.PersonSummary, error) {
+	domainKind, err := enumOf[domain.PersonKind](kind)
+	if err != nil {
+		return domain.PersonSummary{}, err
+	}
+	domainStatus, err := enumOf[domain.PersonStatus](status)
+	if err != nil {
+		return domain.PersonSummary{}, err
+	}
 
-	return domain.PersonSummary{Slug: slug, Name: name, Kind: enumOf[domain.PersonKind](c, kind),
-		IsStub: domain.PersonIsStub(isStub, s), NoLink: s == domain.PersonStatusPrefersNoPage}
+	return domain.PersonSummary{Slug: slug, Name: name, Kind: domainKind,
+		IsStub: domain.PersonIsStub(isStub, domainStatus),
+		NoLink: domainStatus == domain.PersonStatusPrefersNoPage}, nil
 }
 
-func (c *catalogueReader) termSummary(slug string, facet queries.TermsFacet, displayName string) domain.TermSummary {
-	return domain.TermSummary{Slug: slug, Facet: enumOf[domain.Facet](c, facet), DisplayName: displayName}
+// optionalPersonSummary is personSummary for LEFT JOINed columns, returning nil if there is no person.
+func optionalPersonSummary(
+	slug, name sql.NullString, kind queries.NullPersonsKind, isStub sql.NullBool, status queries.NullPersonsStatus,
+) (*domain.PersonSummary, error) {
+	if !slug.Valid {
+		return nil, nil
+	}
+	summary, err := personSummary(slug.String, name.String, kind.PersonsKind, isStub.Bool, status.PersonsStatus)
+	if err != nil {
+		return nil, err
+	}
+
+	return &summary, nil
+}
+
+func termSummary(slug string, facet queries.TermsFacet, displayName string) (domain.TermSummary, error) {
+	domainFacet, err := enumOf[domain.Facet](facet)
+	return domain.TermSummary{Slug: slug, Facet: domainFacet, DisplayName: displayName}, err
 }
 
 // optionalEventSummary returns the summary of a public event from LEFT JOINed columns, or nil if there is none.
@@ -231,102 +269,148 @@ func optionalEventSummary(slug, name sql.NullString) *domain.EventSummary {
 }
 
 // collectionSummary returns the summary of a public collection.
-func (c *catalogueReader) collectionSummary(
+func collectionSummary(
 	id int64, name string, kind queries.CollectionsKind, url sql.NullString,
-) domain.CollectionSummary {
-	return domain.CollectionSummary{ID: id, Name: name, Kind: enumOf[domain.CollectionKind](c, kind), URL: stringPtr(url)}
+) (domain.CollectionSummary, error) {
+	domainKind, err := enumOf[domain.CollectionKind](kind)
+	return domain.CollectionSummary{ID: id, Name: name, Kind: domainKind, URL: stringPtr(url)}, err
 }
 
-func (c *catalogueReader) pieceAliases(rows []queries.ListPieceAliasesRow) []domain.PieceAlias {
-	aliases := make([]domain.PieceAlias, 0, len(rows))
-	for _, row := range rows {
-		aliases = append(aliases, domain.PieceAlias{Text: row.Text, Kind: enumOf[domain.PieceAliasKind](c, row.Kind)})
+func loadPieceAliases(ctx context.Context, q *queries.Queries, pieceID int64) ([]domain.PieceAlias, error) {
+	rows, err := q.ListPieceAliases(ctx, pieceID)
+	if err != nil {
+		return nil, fmt.Errorf("fetching aliases: %w", err)
 	}
 
-	return aliases
+	return convertRows(rows, func(row queries.ListPieceAliasesRow) (domain.PieceAlias, error) {
+		kind, err := enumOf[domain.PieceAliasKind](row.Kind)
+		return domain.PieceAlias{Text: row.Text, Kind: kind}, err
+	})
 }
 
-func (c *catalogueReader) pieceTerms(rows []queries.ListPublicPieceTermsRow) []domain.TermSummary {
-	terms := make([]domain.TermSummary, 0, len(rows))
-	for _, row := range rows {
-		terms = append(terms, c.termSummary(row.Slug, row.Facet, row.DisplayName))
+func loadPieceTerms(ctx context.Context, q *queries.Queries, pieceID int64) ([]domain.TermSummary, error) {
+	rows, err := q.ListPublicPieceTerms(ctx, pieceID)
+	if err != nil {
+		return nil, fmt.Errorf("fetching terms: %w", err)
 	}
 
-	return terms
+	return convertRows(rows, func(row queries.ListPublicPieceTermsRow) (domain.TermSummary, error) {
+		return termSummary(row.Slug, row.Facet, row.DisplayName)
+	})
 }
 
-func (c *catalogueReader) pieceCredits(rows []queries.ListPublicPieceCreditsRow) []domain.PieceCredit {
-	credits := make([]domain.PieceCredit, 0, len(rows))
-	for _, row := range rows {
-		credit := domain.PieceCredit{
-			Role:        enumOf[domain.CreditRole](c, row.Role),
-			Attribution: enumOf[domain.Attribution](c, row.Attribution),
-			Certainty:   enumOf[domain.Certainty](c, row.Certainty),
-		}
-		if row.PersonSlug.Valid {
-			person := c.personSummary(row.PersonSlug.String, row.PersonName.String, row.PersonKind.PersonsKind,
-				row.PersonIsStub.Bool, row.PersonStatus.PersonsStatus)
-			credit.Person = &person
-		}
-		credits = append(credits, credit)
+func loadPieceCredits(ctx context.Context, q *queries.Queries, pieceID int64) ([]domain.PieceCredit, error) {
+	rows, err := q.ListPublicPieceCredits(ctx, pieceID)
+	if err != nil {
+		return nil, fmt.Errorf("fetching credits: %w", err)
 	}
 
-	return credits
+	return convertRows(rows, pieceCredit)
 }
 
-// links groups attachment rows, ordered by position, into one Link per link in the order of its first
+func pieceCredit(row queries.ListPublicPieceCreditsRow) (domain.PieceCredit, error) {
+	var credit domain.PieceCredit
+	var err error
+	if credit.Role, err = enumOf[domain.CreditRole](row.Role); err != nil {
+		return domain.PieceCredit{}, err
+	}
+	if credit.Attribution, err = enumOf[domain.Attribution](row.Attribution); err != nil {
+		return domain.PieceCredit{}, err
+	}
+	if credit.Certainty, err = enumOf[domain.Certainty](row.Certainty); err != nil {
+		return domain.PieceCredit{}, err
+	}
+	credit.Person, err = optionalPersonSummary(row.PersonSlug, row.PersonName, row.PersonKind, row.PersonIsStub,
+		row.PersonStatus)
+
+	return credit, err
+}
+
+// groupLinks groups attachment rows, ordered by position, into one Link per link in the order of its first
 // attachment, with its roles in attachment order. It also returns the links' IDs, in the same order.
-func (c *catalogueReader) links(rows []queries.ListPublicPieceLinksRow) ([]domain.Link, []uint64) {
+func groupLinks(rows []queries.ListPublicPieceLinksRow) ([]domain.Link, []int64, error) {
 	var (
 		links []domain.Link
-		ids   []uint64
-		index = make(map[uint64]int)
+		ids   []int64
+		index = make(map[int64]int)
 	)
 	for _, row := range rows {
 		i, seen := index[row.ID]
 		if !seen {
+			link, err := linkOf(row)
+			if err != nil {
+				return nil, nil, err
+			}
 			i = len(links)
 			index[row.ID] = i
 			ids = append(ids, row.ID)
-			links = append(links, c.link(row))
+			links = append(links, link)
 		}
-		links[i].Roles = append(links[i].Roles, enumOf[domain.LinkRole](c, row.Role))
+		role, err := enumOf[domain.LinkRole](row.Role)
+		if err != nil {
+			return nil, nil, err
+		}
+		links[i].Roles = append(links[i].Roles, role)
 	}
 
-	return links, ids
+	return links, ids, nil
 }
 
-func (c *catalogueReader) link(row queries.ListPublicPieceLinksRow) domain.Link {
+// linkOf returns the link of an attachment row, without its roles.
+func linkOf(row queries.ListPublicPieceLinksRow) (domain.Link, error) {
+	liveness, err := enumOf[domain.Liveness](row.Liveness)
+	if err != nil {
+		return domain.Link{}, err
+	}
 	link := domain.Link{
 		URL:           row.Url,
 		Title:         stringPtr(row.Title),
 		Description:   stringPtr(row.Description),
 		Platform:      stringPtr(row.Platform),
-		PlaceType:     nullEnumOf[domain.LinkPlaceType](c, row.PlaceType.LinksPlaceType, row.PlaceType.Valid),
 		Locator:       stringPtr(row.Locator),
-		Liveness:      enumOf[domain.Liveness](c, row.Liveness),
+		Liveness:      liveness,
 		LastCheckedAt: timePtr(row.LastCheckedAt),
 		ArchivedURL:   stringPtr(row.ArchivedUrl),
+	}
+	if row.PlaceType.Valid {
+		placeType, err := enumOf[domain.LinkPlaceType](row.PlaceType.LinksPlaceType)
+		if err != nil {
+			return domain.Link{}, err
+		}
+		link.PlaceType = &placeType
 	}
 	if row.CollectionID.Valid {
 		link.Collection = &domain.CollectionRef{ID: row.CollectionID.Int64, Name: row.CollectionName.String}
 	}
 
-	return link
+	return link, nil
 }
 
-// pieceLinks returns the visible links of the piece with ID key, each with the piece's performances it records.
-func (c *catalogueReader) pieceLinks(ctx context.Context, key sql.NullInt64) []domain.PieceLink {
-	links, linkIDs := c.links(fetch(ctx, c, "links", c.q.ListPublicPieceLinks, key))
-	rows := fetch(ctx, c, "performances", c.q.ListPublicPiecePerformances, key)
+// loadPieceLinks returns the visible links of a piece, each with the piece's performances it records.
+func loadPieceLinks(ctx context.Context, q *queries.Queries, pieceID int64) ([]domain.PieceLink, error) {
+	linkRows, err := q.ListPublicPieceLinks(ctx, someID(pieceID))
+	if err != nil {
+		return nil, fmt.Errorf("fetching links: %w", err)
+	}
+	links, linkIDs, err := groupLinks(linkRows)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.ListPublicPiecePerformances(ctx, someID(pieceID))
+	if err != nil {
+		return nil, fmt.Errorf("fetching performances: %w", err)
+	}
 
-	performanceIDs := make([]uint64, 0, len(rows))
+	performanceIDs := make([]int64, 0, len(rows))
 	for _, row := range rows {
 		performanceIDs = append(performanceIDs, row.ID)
 	}
-	performers := c.performers(ctx, performanceIDs)
+	performers, err := loadPerformers(ctx, q, performanceIDs)
+	if err != nil {
+		return nil, err
+	}
 
-	byLink := make(map[uint64][]domain.PiecePerformance)
+	byLink := make(map[int64][]domain.PiecePerformance)
 	for _, row := range rows {
 		byLink[row.LinkID] = append(byLink[row.LinkID], domain.PiecePerformance{
 			Year:                int16Ptr(row.Year),
@@ -342,61 +426,111 @@ func (c *catalogueReader) pieceLinks(ctx context.Context, key sql.NullInt64) []d
 		pieceLinks = append(pieceLinks, domain.PieceLink{Link: link, Performances: byLink[linkIDs[i]]})
 	}
 
-	return pieceLinks
+	return pieceLinks, nil
 }
 
-// performers returns the public performers of each of the performances, in position order, by performance ID.
-func (c *catalogueReader) performers(ctx context.Context, performanceIDs []uint64) map[uint64][]domain.PersonSummary {
-	performers := make(map[uint64][]domain.PersonSummary)
+// loadPerformers returns the public performers of each of the performances, in position order, by performance ID.
+func loadPerformers(
+	ctx context.Context, q *queries.Queries, performanceIDs []int64,
+) (map[int64][]domain.PersonSummary, error) {
+	performers := make(map[int64][]domain.PersonSummary)
 	if len(performanceIDs) == 0 {
-		return performers
+		return performers, nil
 	}
-	for _, row := range fetch(ctx, c, "performers", c.q.ListPublicPerformers, performanceIDs) {
-		performers[row.PerformanceID] = append(performers[row.PerformanceID],
-			c.personSummary(row.Slug, row.Name, row.Kind, row.IsStub, row.Status))
+	rows, err := q.ListPublicPerformers(ctx, performanceIDs)
+	if err != nil {
+		return nil, fmt.Errorf("fetching performers: %w", err)
+	}
+	for _, row := range rows {
+		performer, err := personSummary(row.Slug, row.Name, row.Kind, row.IsStub, row.Status)
+		if err != nil {
+			return nil, err
+		}
+		performers[row.PerformanceID] = append(performers[row.PerformanceID], performer)
 	}
 
-	return performers
+	return performers, nil
 }
 
-func (c *catalogueReader) person(ctx context.Context, slug string) domain.Person {
-	row, err := c.q.GetPublicPerson(ctx, slug)
-	if errors.Is(err, sql.ErrNoRows) {
-		c.fail(datasources.ErrNotFound)
-		return domain.Person{}
-	}
+func loadPerson(ctx context.Context, q *queries.Queries, slug string) (domain.Person, error) {
+	row, err := q.GetPublicPerson(ctx, slug)
 	if err != nil {
-		c.fail(fmt.Errorf("fetching person: %w", err))
-		return domain.Person{}
+		return domain.Person{}, lookupError("person", err)
+	}
+	kind, err := enumOf[domain.PersonKind](row.Kind)
+	if err != nil {
+		return domain.Person{}, err
+	}
+	status, err := enumOf[domain.PersonStatus](row.Status)
+	if err != nil {
+		return domain.Person{}, err
 	}
 
-	status := enumOf[domain.PersonStatus](c, row.Status)
 	person := domain.Person{
 		UpdatedAt: row.UpdatedAt,
 		PersonSummary: domain.PersonSummary{
 			Slug:   row.Slug,
 			Name:   row.Name,
-			Kind:   enumOf[domain.PersonKind](c, row.Kind),
+			Kind:   kind,
 			IsStub: domain.PersonIsStub(row.IsStub, status),
 		},
 		Status:  status,
 		NotesMD: stringPtr(row.NotesMd),
 	}
 	if status != domain.PersonStatusPrefersNoPage {
-		person.Profile = c.personProfile(ctx, row)
+		if person.Profile, err = loadPersonProfile(ctx, q, row); err != nil {
+			return domain.Person{}, err
+		}
 	}
 
-	return person
+	return person, nil
 }
 
-func (c *catalogueReader) personProfile(ctx context.Context, row queries.GetPublicPersonRow) *domain.PersonProfile {
-	key := c.nullID(row.ID)
-	works := fetch(ctx, c, "works", c.q.ListPublicPersonWorks,
-		queries.ListPublicPersonWorksParams{PersonID: key, Limit: domain.MaxNestedListItems})
-	performances := fetch(ctx, c, "performances", c.q.ListPublicPersonPerformances,
-		queries.ListPublicPersonPerformancesParams{
-			PerformerID: row.ID, AttachedPersonID: key, Limit: domain.MaxNestedListItems,
-		})
+func loadPersonProfile(
+	ctx context.Context, q *queries.Queries, row queries.GetPublicPersonRow,
+) (*domain.PersonProfile, error) {
+	licensingStatus, err := enumOf[domain.LicensingStatus](row.LicensingStatus)
+	if err != nil {
+		return nil, err
+	}
+	profile := &domain.PersonProfile{
+		LicensingStatus:  licensingStatus,
+		LicensingNotesMD: stringPtr(row.LicensingNotesMd),
+	}
+	if profile.Aliases, err = loadPersonAliases(ctx, q, row.ID); err != nil {
+		return nil, err
+	}
+	if profile.Roles, err = loadPersonRoles(ctx, q, row.ID); err != nil {
+		return nil, err
+	}
+	if profile.Affiliations, err = loadAffiliations(ctx, q, row.ID); err != nil {
+		return nil, err
+	}
+	if profile.Links, err = loadPersonLinks(ctx, q, row.ID); err != nil {
+		return nil, err
+	}
+	if err := loadPersonActivity(ctx, q, row.ID, profile); err != nil {
+		return nil, err
+	}
+
+	return profile, nil
+}
+
+// loadPersonActivity sets profile's works and performances, with their totals.
+func loadPersonActivity(
+	ctx context.Context, q *queries.Queries, personID int64, profile *domain.PersonProfile,
+) error {
+	works, err := q.ListPublicPersonWorks(ctx,
+		queries.ListPublicPersonWorksParams{PersonID: someID(personID), Limit: domain.MaxNestedListItems})
+	if err != nil {
+		return fmt.Errorf("fetching works: %w", err)
+	}
+	performances, err := q.ListPublicPersonPerformances(ctx, queries.ListPublicPersonPerformancesParams{
+		PerformerID: personID, AttachedPersonID: someID(personID), Limit: domain.MaxNestedListItems,
+	})
+	if err != nil {
+		return fmt.Errorf("fetching performances: %w", err)
+	}
 
 	var slugs []string
 	for _, work := range works {
@@ -407,98 +541,109 @@ func (c *catalogueReader) personProfile(ctx context.Context, row queries.GetPubl
 			slugs = append(slugs, performance.PieceSlug.String)
 		}
 	}
-	creditNames := c.creditNames(ctx, slugs)
-
-	links, _ := c.links(personLinkRows(fetch(ctx, c, "links", c.q.ListPublicPersonLinks, key)))
-
-	return &domain.PersonProfile{
-		LicensingStatus:  enumOf[domain.LicensingStatus](c, row.LicensingStatus),
-		LicensingNotesMD: stringPtr(row.LicensingNotesMd),
-		Aliases:          c.personAliases(fetch(ctx, c, "aliases", c.q.ListPersonAliases, row.ID)),
-		Roles:            c.personRoles(fetch(ctx, c, "roles", c.q.ListPersonRoles, row.ID)),
-		Affiliations:     c.affiliations(fetch(ctx, c, "affiliations", c.q.ListPublicPersonAffiliations, row.ID)),
-		Links:            links,
-		Works:            c.personWorks(creditNames, works),
-		WorksTotal:       fetch(ctx, c, "work count", c.q.CountPublicPersonWorks, key),
-		Performances:     c.personPerformances(creditNames, performances),
-		PerformancesTotal: fetch(ctx, c, "performance count", c.q.CountPublicPersonPerformances,
-			queries.CountPublicPersonPerformancesParams{PerformerID: row.ID, AttachedPersonID: key}),
+	creditNames, err := loadCreditNames(ctx, q, slugs)
+	if err != nil {
+		return err
 	}
+	if profile.Works, err = personWorks(creditNames, works); err != nil {
+		return err
+	}
+	if profile.Performances, err = personPerformances(creditNames, performances); err != nil {
+		return err
+	}
+
+	if profile.WorksTotal, err = q.CountPublicPersonWorks(ctx, someID(personID)); err != nil {
+		return fmt.Errorf("fetching work count: %w", err)
+	}
+	profile.PerformancesTotal, err = q.CountPublicPersonPerformances(ctx,
+		queries.CountPublicPersonPerformancesParams{PerformerID: personID, AttachedPersonID: someID(personID)})
+	if err != nil {
+		return fmt.Errorf("fetching performance count: %w", err)
+	}
+
+	return nil
 }
 
-// personLinkRows converts a person's link rows to the piece link rows, which have the same columns, so that
-// links groups both. The conversion compiles only while the two queries select the same columns.
-func personLinkRows(rows []queries.ListPublicPersonLinksRow) []queries.ListPublicPieceLinksRow {
+func loadPersonLinks(ctx context.Context, q *queries.Queries, personID int64) ([]domain.Link, error) {
+	rows, err := q.ListPublicPersonLinks(ctx, someID(personID))
+	if err != nil {
+		return nil, fmt.Errorf("fetching links: %w", err)
+	}
+	// The two queries' rows have the same columns, so that groupLinks groups both. The conversion compiles only
+	// while they do.
 	converted := make([]queries.ListPublicPieceLinksRow, 0, len(rows))
 	for _, row := range rows {
 		converted = append(converted, queries.ListPublicPieceLinksRow(row))
 	}
+	links, _, err := groupLinks(converted)
 
-	return converted
+	return links, err
 }
 
-func (c *catalogueReader) personAliases(rows []queries.ListPersonAliasesRow) []domain.PersonAlias {
-	aliases := make([]domain.PersonAlias, 0, len(rows))
-	for _, row := range rows {
-		aliases = append(aliases, domain.PersonAlias{Name: row.Name, Kind: enumOf[domain.PersonAliasKind](c, row.Kind)})
+func loadPersonAliases(ctx context.Context, q *queries.Queries, personID int64) ([]domain.PersonAlias, error) {
+	rows, err := q.ListPersonAliases(ctx, personID)
+	if err != nil {
+		return nil, fmt.Errorf("fetching aliases: %w", err)
 	}
 
-	return aliases
+	return convertRows(rows, func(row queries.ListPersonAliasesRow) (domain.PersonAlias, error) {
+		kind, err := enumOf[domain.PersonAliasKind](row.Kind)
+		return domain.PersonAlias{Name: row.Name, Kind: kind}, err
+	})
 }
 
-func (c *catalogueReader) personRoles(rows []queries.PersonRolesRole) []domain.PersonRole {
-	roles := make([]domain.PersonRole, 0, len(rows))
-	for _, role := range rows {
-		roles = append(roles, enumOf[domain.PersonRole](c, role))
+func loadPersonRoles(ctx context.Context, q *queries.Queries, personID int64) ([]domain.PersonRole, error) {
+	rows, err := q.ListPersonRoles(ctx, personID)
+	if err != nil {
+		return nil, fmt.Errorf("fetching roles: %w", err)
 	}
 
-	return roles
+	return convertRows(rows, enumOf[domain.PersonRole, queries.PersonRolesRole])
 }
 
-func (c *catalogueReader) affiliations(rows []queries.ListPublicPersonAffiliationsRow) []domain.TermSummary {
-	terms := make([]domain.TermSummary, 0, len(rows))
-	for _, row := range rows {
-		terms = append(terms, c.termSummary(row.Slug, row.Facet, row.DisplayName))
+func loadAffiliations(ctx context.Context, q *queries.Queries, personID int64) ([]domain.TermSummary, error) {
+	rows, err := q.ListPublicPersonAffiliations(ctx, personID)
+	if err != nil {
+		return nil, fmt.Errorf("fetching affiliations: %w", err)
 	}
 
-	return terms
+	return convertRows(rows, func(row queries.ListPublicPersonAffiliationsRow) (domain.TermSummary, error) {
+		return termSummary(row.Slug, row.Facet, row.DisplayName)
+	})
 }
 
-func (c *catalogueReader) personWorks(
+func personWorks(
 	creditNames map[string][]string, rows []queries.ListPublicPersonWorksRow,
-) []domain.PersonWork {
-	works := make([]domain.PersonWork, 0, len(rows))
-	for _, row := range rows {
-		works = append(works, domain.PersonWork{
-			Piece:     c.pieceSummary(creditNames, row.Slug, row.Title, row.Kind, row.ConservationStatus, row.IsStub),
-			Role:      enumOf[domain.CreditRole](c, row.Role),
-			Certainty: enumOf[domain.Certainty](c, row.Certainty),
-		})
-	}
-
-	return works
+) ([]domain.PersonWork, error) {
+	return convertRows(rows, func(row queries.ListPublicPersonWorksRow) (domain.PersonWork, error) {
+		var work domain.PersonWork
+		var err error
+		work.Piece, err = pieceSummary(creditNames, row.Slug, row.Title, row.Kind, row.ConservationStatus, row.IsStub)
+		if err != nil {
+			return domain.PersonWork{}, err
+		}
+		if work.Role, err = enumOf[domain.CreditRole](row.Role); err != nil {
+			return domain.PersonWork{}, err
+		}
+		work.Certainty, err = enumOf[domain.Certainty](row.Certainty)
+		return work, err
+	})
 }
 
-func (c *catalogueReader) personPerformances(
+func personPerformances(
 	creditNames map[string][]string, rows []queries.ListPublicPersonPerformancesRow,
-) []domain.PersonPerformance {
-	performances := make([]domain.PersonPerformance, 0, len(rows))
-	for _, row := range rows {
-		performance := domain.PersonPerformance{
+) ([]domain.PersonPerformance, error) {
+	return convertRows(rows, func(row queries.ListPublicPersonPerformancesRow) (domain.PersonPerformance, error) {
+		piece, err := optionalPieceSummary(creditNames, row.PieceSlug, row.PieceTitle, row.PieceKind,
+			row.PieceConservationStatus, row.PieceIsStub)
+		return domain.PersonPerformance{
 			Link: domain.PerformanceLink{
 				URL: row.Url, Title: stringPtr(row.Title), Platform: stringPtr(row.Platform),
 			},
 			Year:                int16Ptr(row.Year),
+			Piece:               piece,
 			Event:               optionalEventSummary(row.EventSlug, row.EventName),
 			DescriptionVerbatim: row.DescriptionVerbatim,
-		}
-		if row.PieceSlug.Valid {
-			piece := c.pieceSummary(creditNames, row.PieceSlug.String, row.PieceTitle.String, row.PieceKind.PiecesKind,
-				row.PieceConservationStatus.PiecesConservationStatus, row.PieceIsStub.Bool)
-			performance.Piece = &piece
-		}
-		performances = append(performances, performance)
-	}
-
-	return performances
+		}, err
+	})
 }

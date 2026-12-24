@@ -197,7 +197,7 @@ WHERE NOT l.is_hidden
 `
 
 type CountPublicPersonPerformancesParams struct {
-	PerformerID      uint64
+	PerformerID      int64
 	AttachedPersonID sql.NullInt64
 }
 
@@ -231,12 +231,12 @@ WHERE r.id = ? AND b.status = 'approved' AND b.entity_type = r.entity_type AND b
 `
 
 type GetApprovedBaseRevisionRow struct {
-	ID           uint64
+	ID           int64
 	SnapshotJson json.RawMessage
 }
 
 // A revision's base is shown only if it is an approved revision of the same entity.
-func (q *Queries) GetApprovedBaseRevision(ctx context.Context, id uint64) (GetApprovedBaseRevisionRow, error) {
+func (q *Queries) GetApprovedBaseRevision(ctx context.Context, id int64) (GetApprovedBaseRevisionRow, error) {
 	row := q.db.QueryRowContext(ctx, getApprovedBaseRevision, id)
 	var i GetApprovedBaseRevisionRow
 	err := row.Scan(&i.ID, &i.SnapshotJson)
@@ -253,7 +253,7 @@ UNION ALL SELECT x.current_revision_id FROM events x WHERE ? = 'event' AND x.id 
 
 type GetCurrentRevisionIDParams struct {
 	EntityType interface{}
-	ID         uint64
+	ID         int64
 }
 
 func (q *Queries) GetCurrentRevisionID(ctx context.Context, arg GetCurrentRevisionIDParams) (sql.NullInt64, error) {
@@ -285,7 +285,7 @@ WHERE c.id = ? AND c.current_revision_id IS NOT NULL
 `
 
 type GetPublicCollectionRow struct {
-	ID                uint64
+	ID                int64
 	Name              string
 	Kind              CollectionsKind
 	Url               sql.NullString
@@ -296,7 +296,7 @@ type GetPublicCollectionRow struct {
 	UpdatedAt         time.Time
 }
 
-func (q *Queries) GetPublicCollection(ctx context.Context, id uint64) (GetPublicCollectionRow, error) {
+func (q *Queries) GetPublicCollection(ctx context.Context, id int64) (GetPublicCollectionRow, error) {
 	row := q.db.QueryRowContext(ctx, getPublicCollection, id)
 	var i GetPublicCollectionRow
 	err := row.Scan(
@@ -317,9 +317,9 @@ const getPublicCollectionID = `-- name: GetPublicCollectionID :one
 SELECT id FROM collections WHERE id = ? AND current_revision_id IS NOT NULL
 `
 
-func (q *Queries) GetPublicCollectionID(ctx context.Context, id uint64) (uint64, error) {
+func (q *Queries) GetPublicCollectionID(ctx context.Context, id int64) (int64, error) {
 	row := q.db.QueryRowContext(ctx, getPublicCollectionID, id)
-	var id_2 uint64
+	var id_2 int64
 	err := row.Scan(&id_2)
 	return id_2, err
 }
@@ -332,7 +332,7 @@ WHERE e.slug = ?
 `
 
 type GetPublicEventRow struct {
-	ID        uint64
+	ID        int64
 	Slug      string
 	Name      string
 	UpdatedAt time.Time
@@ -354,9 +354,9 @@ const getPublicEventID = `-- name: GetPublicEventID :one
 SELECT id FROM events WHERE slug = ? AND current_revision_id IS NOT NULL
 `
 
-func (q *Queries) GetPublicEventID(ctx context.Context, slug string) (uint64, error) {
+func (q *Queries) GetPublicEventID(ctx context.Context, slug string) (int64, error) {
 	row := q.db.QueryRowContext(ctx, getPublicEventID, slug)
-	var id uint64
+	var id int64
 	err := row.Scan(&id)
 	return id, err
 }
@@ -370,7 +370,7 @@ WHERE p.slug = ?
 `
 
 type GetPublicPersonRow struct {
-	ID               uint64
+	ID               int64
 	Slug             string
 	Name             string
 	Kind             PersonsKind
@@ -404,9 +404,9 @@ const getPublicPersonID = `-- name: GetPublicPersonID :one
 SELECT id FROM persons WHERE slug = ? AND current_revision_id IS NOT NULL
 `
 
-func (q *Queries) GetPublicPersonID(ctx context.Context, slug string) (uint64, error) {
+func (q *Queries) GetPublicPersonID(ctx context.Context, slug string) (int64, error) {
 	row := q.db.QueryRowContext(ctx, getPublicPersonID, slug)
-	var id uint64
+	var id int64
 	err := row.Scan(&id)
 	return id, err
 }
@@ -421,7 +421,7 @@ WHERE p.slug = ?
 `
 
 type GetPublicPieceRow struct {
-	ID                 uint64
+	ID                 int64
 	Slug               string
 	Title              string
 	Kind               PiecesKind
@@ -472,9 +472,9 @@ SELECT id FROM pieces WHERE slug = ? AND current_revision_id IS NOT NULL
 //
 // Only approved revisions of public entities are public. Authors are shown by display name only.
 // ============================================
-func (q *Queries) GetPublicPieceID(ctx context.Context, slug string) (uint64, error) {
+func (q *Queries) GetPublicPieceID(ctx context.Context, slug string) (int64, error) {
 	row := q.db.QueryRowContext(ctx, getPublicPieceID, slug)
-	var id uint64
+	var id int64
 	err := row.Scan(&id)
 	return id, err
 }
@@ -490,7 +490,7 @@ WHERE t.slug = ?
 `
 
 type GetPublicTermRow struct {
-	ID                 uint64
+	ID                 int64
 	Slug               string
 	Facet              TermsFacet
 	Name               string
@@ -526,9 +526,9 @@ FROM public_terms t
 WHERE t.slug = ?
 `
 
-func (q *Queries) GetPublicTermID(ctx context.Context, slug string) (uint64, error) {
+func (q *Queries) GetPublicTermID(ctx context.Context, slug string) (int64, error) {
 	row := q.db.QueryRowContext(ctx, getPublicTermID, slug)
-	var id uint64
+	var id int64
 	err := row.Scan(&id)
 	return id, err
 }
@@ -542,7 +542,7 @@ WHERE r.id = ?
 `
 
 type GetRevisionRow struct {
-	ID                uint64
+	ID                int64
 	EntityType        RevisionsEntityType
 	EntityID          sql.NullInt64
 	BaseRevisionID    sql.NullInt64
@@ -554,7 +554,7 @@ type GetRevisionRow struct {
 	AuthorDisplayName sql.NullString
 }
 
-func (q *Queries) GetRevision(ctx context.Context, id uint64) (GetRevisionRow, error) {
+func (q *Queries) GetRevision(ctx context.Context, id int64) (GetRevisionRow, error) {
 	row := q.db.QueryRowContext(ctx, getRevision, id)
 	var i GetRevisionRow
 	err := row.Scan(
@@ -629,7 +629,7 @@ type ListApprovedRevisionsParams struct {
 }
 
 type ListApprovedRevisionsRow struct {
-	ID                uint64
+	ID                int64
 	Source            RevisionsSource
 	Summary           string
 	CreatedAt         time.Time
@@ -721,13 +721,13 @@ ORDER BY link_id, position, id
 `
 
 type ListLinkAttachmentRolesRow struct {
-	LinkID   uint64
+	LinkID   int64
 	PieceID  sql.NullInt64
 	PersonID sql.NullInt64
 	Role     LinkAttachmentsRole
 }
 
-func (q *Queries) ListLinkAttachmentRoles(ctx context.Context, linkIds []uint64) ([]ListLinkAttachmentRolesRow, error) {
+func (q *Queries) ListLinkAttachmentRoles(ctx context.Context, linkIds []int64) ([]ListLinkAttachmentRolesRow, error) {
 	query := listLinkAttachmentRoles
 	var queryParams []interface{}
 	if len(linkIds) > 0 {
@@ -777,7 +777,7 @@ type ListPersonAliasesRow struct {
 	Kind PersonAliasesKind
 }
 
-func (q *Queries) ListPersonAliases(ctx context.Context, personID uint64) ([]ListPersonAliasesRow, error) {
+func (q *Queries) ListPersonAliases(ctx context.Context, personID int64) ([]ListPersonAliasesRow, error) {
 	rows, err := q.db.QueryContext(ctx, listPersonAliases, personID)
 	if err != nil {
 		return nil, err
@@ -807,7 +807,7 @@ WHERE person_id = ?
 ORDER BY role
 `
 
-func (q *Queries) ListPersonRoles(ctx context.Context, personID uint64) ([]PersonRolesRole, error) {
+func (q *Queries) ListPersonRoles(ctx context.Context, personID int64) ([]PersonRolesRole, error) {
 	rows, err := q.db.QueryContext(ctx, listPersonRoles, personID)
 	if err != nil {
 		return nil, err
@@ -842,7 +842,7 @@ type ListPieceAliasesRow struct {
 	Kind PieceAliasesKind
 }
 
-func (q *Queries) ListPieceAliases(ctx context.Context, pieceID uint64) ([]ListPieceAliasesRow, error) {
+func (q *Queries) ListPieceAliases(ctx context.Context, pieceID int64) ([]ListPieceAliasesRow, error) {
 	rows, err := q.db.QueryContext(ctx, listPieceAliases, pieceID)
 	if err != nil {
 		return nil, err
@@ -937,7 +937,7 @@ type ListPublicCollectionCitationsParams struct {
 }
 
 type ListPublicCollectionCitationsRow struct {
-	LinkID                  uint64
+	LinkID                  int64
 	Url                     string
 	Title                   sql.NullString
 	Locator                 sql.NullString
@@ -1018,7 +1018,7 @@ type ListPublicCollectionsParams struct {
 }
 
 type ListPublicCollectionsRow struct {
-	ID   uint64
+	ID   int64
 	Name string
 	Kind CollectionsKind
 	Url  sql.NullString
@@ -1074,13 +1074,13 @@ WHERE id IN (/*SLICE:ids*/?) AND current_revision_id IS NOT NULL
 `
 
 type ListPublicCollectionsByIDRow struct {
-	ID   uint64
+	ID   int64
 	Name string
 	Kind CollectionsKind
 	Url  sql.NullString
 }
 
-func (q *Queries) ListPublicCollectionsByID(ctx context.Context, ids []uint64) ([]ListPublicCollectionsByIDRow, error) {
+func (q *Queries) ListPublicCollectionsByID(ctx context.Context, ids []int64) ([]ListPublicCollectionsByIDRow, error) {
 	query := listPublicCollectionsByID
 	var queryParams []interface{}
 	if len(ids) > 0 {
@@ -1139,7 +1139,7 @@ type ListPublicEventPerformancesParams struct {
 }
 
 type ListPublicEventPerformancesRow struct {
-	ID                      uint64
+	ID                      int64
 	Year                    sql.NullInt16
 	DescriptionVerbatim     string
 	Url                     string
@@ -1238,12 +1238,12 @@ WHERE id IN (/*SLICE:ids*/?) AND current_revision_id IS NOT NULL
 `
 
 type ListPublicEventsByIDRow struct {
-	ID   uint64
+	ID   int64
 	Slug string
 	Name string
 }
 
-func (q *Queries) ListPublicEventsByID(ctx context.Context, ids []uint64) ([]ListPublicEventsByIDRow, error) {
+func (q *Queries) ListPublicEventsByID(ctx context.Context, ids []int64) ([]ListPublicEventsByIDRow, error) {
 	query := listPublicEventsByID
 	var queryParams []interface{}
 	if len(ids) > 0 {
@@ -1349,7 +1349,7 @@ ORDER BY pp.performance_id, pp.position
 `
 
 type ListPublicPerformersRow struct {
-	PerformanceID uint64
+	PerformanceID int64
 	Slug          string
 	Name          string
 	Kind          PersonsKind
@@ -1357,7 +1357,7 @@ type ListPublicPerformersRow struct {
 	Status        PersonsStatus
 }
 
-func (q *Queries) ListPublicPerformers(ctx context.Context, performanceIds []uint64) ([]ListPublicPerformersRow, error) {
+func (q *Queries) ListPublicPerformers(ctx context.Context, performanceIds []int64) ([]ListPublicPerformersRow, error) {
 	query := listPublicPerformers
 	var queryParams []interface{}
 	if len(performanceIds) > 0 {
@@ -1411,7 +1411,7 @@ type ListPublicPersonAffiliationsRow struct {
 	DisplayName string
 }
 
-func (q *Queries) ListPublicPersonAffiliations(ctx context.Context, personID uint64) ([]ListPublicPersonAffiliationsRow, error) {
+func (q *Queries) ListPublicPersonAffiliations(ctx context.Context, personID int64) ([]ListPublicPersonAffiliationsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listPublicPersonAffiliations, personID)
 	if err != nil {
 		return nil, err
@@ -1446,7 +1446,7 @@ ORDER BY a.position, l.id, a.id
 `
 
 type ListPublicPersonLinksRow struct {
-	ID             uint64
+	ID             int64
 	Url            string
 	Title          sql.NullString
 	Description    sql.NullString
@@ -1523,7 +1523,7 @@ LIMIT ?
 `
 
 type ListPublicPersonPerformancesParams struct {
-	PerformerID      uint64
+	PerformerID      int64
 	AttachedPersonID sql.NullInt64
 	Limit            int32
 }
@@ -1644,7 +1644,7 @@ WHERE id IN (/*SLICE:ids*/?) AND current_revision_id IS NOT NULL
 `
 
 type ListPublicPersonsByIDRow struct {
-	ID     uint64
+	ID     int64
 	Slug   string
 	Name   string
 	Kind   PersonsKind
@@ -1652,7 +1652,7 @@ type ListPublicPersonsByIDRow struct {
 	IsStub bool
 }
 
-func (q *Queries) ListPublicPersonsByID(ctx context.Context, ids []uint64) ([]ListPublicPersonsByIDRow, error) {
+func (q *Queries) ListPublicPersonsByID(ctx context.Context, ids []int64) ([]ListPublicPersonsByIDRow, error) {
 	query := listPublicPersonsByID
 	var queryParams []interface{}
 	if len(ids) > 0 {
@@ -1713,7 +1713,7 @@ type ListPublicPieceCreditsRow struct {
 	PersonStatus NullPersonsStatus
 }
 
-func (q *Queries) ListPublicPieceCredits(ctx context.Context, pieceID uint64) ([]ListPublicPieceCreditsRow, error) {
+func (q *Queries) ListPublicPieceCredits(ctx context.Context, pieceID int64) ([]ListPublicPieceCreditsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listPublicPieceCredits, pieceID)
 	if err != nil {
 		return nil, err
@@ -1757,7 +1757,7 @@ ORDER BY a.position, l.id, a.id
 `
 
 type ListPublicPieceLinksRow struct {
-	ID             uint64
+	ID             int64
 	Url            string
 	Title          sql.NullString
 	Description    sql.NullString
@@ -1824,8 +1824,8 @@ ORDER BY perf.link_id, perf.id
 `
 
 type ListPublicPiecePerformancesRow struct {
-	ID                  uint64
-	LinkID              uint64
+	ID                  int64
+	LinkID              int64
 	Year                sql.NullInt16
 	Uploader            sql.NullString
 	DescriptionVerbatim string
@@ -1878,7 +1878,7 @@ type ListPublicPieceTermsRow struct {
 	DisplayName string
 }
 
-func (q *Queries) ListPublicPieceTerms(ctx context.Context, pieceID uint64) ([]ListPublicPieceTermsRow, error) {
+func (q *Queries) ListPublicPieceTerms(ctx context.Context, pieceID int64) ([]ListPublicPieceTermsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listPublicPieceTerms, pieceID)
 	if err != nil {
 		return nil, err
@@ -1909,7 +1909,7 @@ WHERE id IN (/*SLICE:ids*/?) AND current_revision_id IS NOT NULL
 `
 
 type ListPublicPiecesByIDRow struct {
-	ID                 uint64
+	ID                 int64
 	Slug               string
 	Title              string
 	Kind               PiecesKind
@@ -1918,7 +1918,7 @@ type ListPublicPiecesByIDRow struct {
 }
 
 // The current state of the entities and links snapshot documents reference, which their views are redacted by.
-func (q *Queries) ListPublicPiecesByID(ctx context.Context, ids []uint64) ([]ListPublicPiecesByIDRow, error) {
+func (q *Queries) ListPublicPiecesByID(ctx context.Context, ids []int64) ([]ListPublicPiecesByIDRow, error) {
 	query := listPublicPiecesByID
 	var queryParams []interface{}
 	if len(ids) > 0 {
@@ -1966,7 +1966,7 @@ ORDER BY t.position, t.display_name, t.id
 `
 
 type ListPublicTermChildrenRow struct {
-	ID          uint64
+	ID          int64
 	Slug        string
 	Facet       TermsFacet
 	DisplayName string
@@ -2020,12 +2020,12 @@ GROUP BY ta.ancestor_id
 `
 
 type ListPublicTermCountsParams struct {
-	PieceTermIds  []uint64
-	PersonTermIds []uint64
+	PieceTermIds  []int64
+	PersonTermIds []int64
 }
 
 type ListPublicTermCountsRow struct {
-	TermID uint64
+	TermID int64
 	Member string
 	N      int64
 }
@@ -2091,7 +2091,7 @@ LIMIT ? OFFSET ?
 `
 
 type ListPublicTermPersonsParams struct {
-	TermID uint64
+	TermID int64
 	Limit  int32
 	Offset int32
 }
@@ -2147,7 +2147,7 @@ LIMIT ? OFFSET ?
 `
 
 type ListPublicTermPiecesParams struct {
-	TermID uint64
+	TermID int64
 	Limit  int32
 	Offset int32
 }
@@ -2202,7 +2202,7 @@ type ListPublicTermsParams struct {
 }
 
 type ListPublicTermsRow struct {
-	ID          uint64
+	ID          int64
 	Slug        string
 	Facet       TermsFacet
 	Name        string
@@ -2247,13 +2247,13 @@ WHERE t.id IN (/*SLICE:ids*/?)
 `
 
 type ListPublicTermsByIDRow struct {
-	ID          uint64
+	ID          int64
 	Slug        string
 	Facet       TermsFacet
 	DisplayName string
 }
 
-func (q *Queries) ListPublicTermsByID(ctx context.Context, ids []uint64) ([]ListPublicTermsByIDRow, error) {
+func (q *Queries) ListPublicTermsByID(ctx context.Context, ids []int64) ([]ListPublicTermsByIDRow, error) {
 	query := listPublicTermsByID
 	var queryParams []interface{}
 	if len(ids) > 0 {
@@ -2305,7 +2305,7 @@ type ListPublicTermsBySlugParams struct {
 }
 
 type ListPublicTermsBySlugRow struct {
-	ID    uint64
+	ID    int64
 	Slug  string
 	Facet TermsFacet
 }
@@ -2352,11 +2352,11 @@ ORDER BY revision_id, position
 `
 
 type ListRevisionContributorsRow struct {
-	RevisionID uint64
+	RevisionID int64
 	Name       string
 }
 
-func (q *Queries) ListRevisionContributors(ctx context.Context, revisionIds []uint64) ([]ListRevisionContributorsRow, error) {
+func (q *Queries) ListRevisionContributors(ctx context.Context, revisionIds []int64) ([]ListRevisionContributorsRow, error) {
 	query := listRevisionContributors
 	var queryParams []interface{}
 	if len(revisionIds) > 0 {
@@ -2405,7 +2405,7 @@ type ListTermAncestorsRow struct {
 }
 
 // A public term's ancestors are all public.
-func (q *Queries) ListTermAncestors(ctx context.Context, descendantID uint64) ([]ListTermAncestorsRow, error) {
+func (q *Queries) ListTermAncestors(ctx context.Context, descendantID int64) ([]ListTermAncestorsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listTermAncestors, descendantID)
 	if err != nil {
 		return nil, err

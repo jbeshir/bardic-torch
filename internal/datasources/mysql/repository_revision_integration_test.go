@@ -11,6 +11,7 @@ import (
 	"github.com/jbeshir/bardic-torch/internal/datasources/mysql"
 	"github.com/jbeshir/bardic-torch/internal/domain"
 	"github.com/jbeshir/bardic-torch/internal/testutil/catalogtest"
+	"github.com/jbeshir/bardic-torch/internal/testutil/mysqltest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -574,6 +575,24 @@ func TestRepository_GetPublicRevision_NotFound(t *testing.T) {
 		_, err := repo.GetPublicRevision(t.Context(), id)
 		require.ErrorIs(t, err, datasources.ErrNotFound, name)
 	}
+}
+
+// TestRepository_GetPublicRevision_VisibilityFails checks that failing to read whether a revision's entity is public
+// fails the read, rather than reporting the revision as not found.
+func TestRepository_GetPublicRevision_VisibilityFails(t *testing.T) {
+	t.Parallel()
+
+	db := mysqltest.NewDatabase(t)
+	term := catalogtest.New(t, db).Term(catalogtest.Term{Doc: domain.TermDocument{Name: "Sea", Facet: domain.FacetMood}})
+	repo := mysql.New(db)
+	_, err := repo.GetPublicRevision(t.Context(), term.RevisionID)
+	require.NoError(t, err)
+
+	_, err = db.ExecContext(t.Context(), "DROP VIEW public_terms")
+	require.NoError(t, err)
+	_, err = repo.GetPublicRevision(t.Context(), term.RevisionID)
+	require.ErrorContains(t, err, "public_terms")
+	require.NotErrorIs(t, err, datasources.ErrNotFound)
 }
 
 // TestRepository_GetPublicRevision_Undecodable checks that a snapshot or base snapshot that cannot be decoded,
