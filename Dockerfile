@@ -16,7 +16,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     go build -trimpath -o /out/bardic-torch ./cmd/app && \
     go build -trimpath -o /out/migrate ./cmd/migrate
 
-FROM alpine:3.24
+FROM alpine:3.25
 
 # ca-certificates for TLS to Auth0's JWKS endpoint; tzdata so time zones resolve inside the container.
 RUN apk add --no-cache ca-certificates tzdata && \
