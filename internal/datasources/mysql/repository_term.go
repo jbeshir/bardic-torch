@@ -12,14 +12,10 @@ import (
 // parent before its children, and siblings by position, display name and ID. A term whose parent is not listed,
 // being of another facet, is listed as a root.
 func (r *Repository) ListPublicTerms(ctx context.Context, facet *domain.Facet) ([]domain.TermListItem, error) {
-	var params queries.ListPublicTermsParams
-	if facet != nil {
-		params.Facet = queries.NullTermsFacet{TermsFacet: queries.TermsFacet(*facet), Valid: true}
-	}
-
 	var terms []domain.TermListItem
-	err := r.readOnly(ctx, func(q *queries.Queries) error {
-		rows, err := q.ListPublicTerms(ctx, params)
+	err := r.readOnly(ctx, func(tx queries.DBTX) error {
+		q := queries.New(tx)
+		rows, err := q.ListPublicTerms(ctx, queries.ListPublicTermsParams{Facet: facet})
 		if err != nil {
 			return fmt.Errorf("fetching terms: %w", err)
 		}
@@ -31,8 +27,8 @@ func (r *Repository) ListPublicTerms(ctx context.Context, facet *domain.Facet) (
 		if err != nil {
 			return err
 		}
-		terms, err = termTree(rows, counts)
-		return err
+		terms = termTree(rows, counts)
+		return nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("listing public terms: %w", err)
@@ -45,7 +41,8 @@ func (r *Repository) ListPublicTerms(ctx context.Context, facet *domain.Facet) (
 // datasources.ErrNotFound if no public term has the slug.
 func (r *Repository) GetPublicTerm(ctx context.Context, slug string, members domain.Page) (domain.Term, error) {
 	var term domain.Term
-	err := r.readOnly(ctx, func(q *queries.Queries) error {
+	err := r.readOnly(ctx, func(tx queries.DBTX) error {
+		q := queries.New(tx)
 		var err error
 		term, err = loadTerm(ctx, q, slug, members)
 		return err
@@ -61,7 +58,7 @@ func (r *Repository) GetPublicTerm(ctx context.Context, slug string, members dom
 // right after its parent and its earlier siblings' subtrees, with its counts.
 func termTree(
 	rows []queries.ListPublicTermsRow, counts map[int64]domain.TermCounts,
-) ([]domain.TermListItem, error) {
+) []domain.TermListItem {
 	listed := make(map[string]bool, len(rows))
 	for _, row := range rows {
 		listed[row.Slug] = true
@@ -89,14 +86,13 @@ func termTree(
 		visit(root)
 	}
 
-	return convertRows(ordered, func(row queries.ListPublicTermsRow) (domain.TermListItem, error) {
-		summary, err := termSummary(row.Slug, row.Facet, row.DisplayName)
+	return convertRows(ordered, func(row queries.ListPublicTermsRow) domain.TermListItem {
 		return domain.TermListItem{
-			TermSummary: summary,
+			TermSummary: domain.TermSummary{Slug: row.Slug, Facet: row.Facet, DisplayName: row.DisplayName},
 			Name:        row.Name,
 			ParentSlug:  stringPtr(row.ParentSlug),
 			TermCounts:  counts[row.ID],
-		}, err
+		}
 	})
 }
 
@@ -106,22 +102,18 @@ func loadTerm(ctx context.Context, q *queries.Queries, slug string, members doma
 		return domain.Term{}, lookupError("term", err)
 	}
 
-	term := domain.Term{UpdatedAt: row.UpdatedAt, Name: row.Name, DescriptionMD: stringPtr(row.DescriptionMd)}
-	if term.TermSummary, err = termSummary(row.Slug, row.Facet, row.DisplayName); err != nil {
-		return domain.Term{}, err
+	term := domain.Term{
+		TermSummary:        domain.TermSummary{Slug: row.Slug, Facet: row.Facet, DisplayName: row.DisplayName},
+		UpdatedAt:          row.UpdatedAt,
+		Name:               row.Name,
+		DescriptionMD:      stringPtr(row.DescriptionMd),
+		RelatedAffiliation: optionalTermSummary(row.RelatedSlug, row.RelatedFacet, row.RelatedDisplayName),
 	}
 	if term.Ancestors, err = loadTermAncestors(ctx, q, row.ID); err != nil {
 		return domain.Term{}, err
 	}
 	if term.TermCounts, term.Children, err = loadTermChildren(ctx, q, row.ID); err != nil {
 		return domain.Term{}, err
-	}
-	if row.RelatedSlug.Valid {
-		related, err := termSummary(row.RelatedSlug.String, row.RelatedFacet.TermsFacet, row.RelatedDisplayName.String)
-		if err != nil {
-			return domain.Term{}, err
-		}
-		term.RelatedAffiliation = &related
 	}
 	if term.Facet == domain.FacetAffiliation {
 		term.Persons, err = loadTermPersons(ctx, q, row.ID, members)
@@ -141,9 +133,9 @@ func loadTermAncestors(ctx context.Context, q *queries.Queries, termID int64) ([
 		return nil, fmt.Errorf("fetching ancestors: %w", err)
 	}
 
-	return convertRows(rows, func(row queries.ListTermAncestorsRow) (domain.TermSummary, error) {
-		return termSummary(row.Slug, row.Facet, row.DisplayName)
-	})
+	return convertRows(rows, func(row queries.ListTermAncestorsRow) domain.TermSummary {
+		return domain.TermSummary(row)
+	}), nil
 }
 
 // loadTermChildren returns the counts of a term, and its children with theirs.
@@ -162,12 +154,14 @@ func loadTermChildren(
 	if err != nil {
 		return domain.TermCounts{}, nil, err
 	}
-	children, err := convertRows(rows, func(row queries.ListPublicTermChildrenRow) (domain.TermChild, error) {
-		summary, err := termSummary(row.Slug, row.Facet, row.DisplayName)
-		return domain.TermChild{Term: summary, TermCounts: counts[row.ID]}, err
+	children := convertRows(rows, func(row queries.ListPublicTermChildrenRow) domain.TermChild {
+		return domain.TermChild{
+			Term:       domain.TermSummary{Slug: row.Slug, Facet: row.Facet, DisplayName: row.DisplayName},
+			TermCounts: counts[row.ID],
+		}
 	})
 
-	return counts[termID], children, err
+	return counts[termID], children, nil
 }
 
 func loadTermPieces(
@@ -187,9 +181,10 @@ func loadTermPieces(
 		return nil, err
 	}
 
-	return convertRows(rows, func(row queries.ListPublicTermPiecesRow) (domain.PieceSummary, error) {
-		return pieceSummary(creditNames, row.Slug, row.Title, row.Kind, row.ConservationStatus, row.IsStub)
-	})
+	return convertRows(rows, func(row queries.ListPublicTermPiecesRow) domain.PieceSummary {
+		return domain.PieceSummary{Slug: row.Slug, Title: row.Title, Kind: row.Kind,
+			CreditNames: creditNames[row.Slug], ConservationStatus: row.ConservationStatus, IsStub: row.IsStub}
+	}), nil
 }
 
 func loadTermPersons(
@@ -201,10 +196,9 @@ func loadTermPersons(
 		return nil, fmt.Errorf("fetching persons: %w", err)
 	}
 
-	return convertRows(rows, func(row queries.ListPublicTermPersonsRow) (domain.PersonSummary, error) {
-		kind, err := enumOf[domain.PersonKind](row.Kind)
-		return domain.PersonSummary{Slug: row.Slug, Name: row.Name, Kind: kind, IsStub: row.IsStub}, err
-	})
+	return convertRows(rows, func(row queries.ListPublicTermPersonsRow) domain.PersonSummary {
+		return domain.PersonSummary{Slug: row.Slug, Name: row.Name, Kind: row.Kind, IsStub: row.IsStub}
+	}), nil
 }
 
 // Members a term count row counts, as ListPublicTermCounts labels them.

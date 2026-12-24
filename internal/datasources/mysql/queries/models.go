@@ -10,6 +10,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"time"
+
+	"github.com/jbeshir/bardic-torch/internal/domain"
 )
 
 type CollectionsKind string
@@ -64,25 +66,6 @@ func (ns NullCollectionsKind) Value() (driver.Value, error) {
 	return string(ns.CollectionsKind), nil
 }
 
-func (e CollectionsKind) Valid() bool {
-	switch e {
-	case CollectionsKindIndexOrLinkList,
-		CollectionsKindSongbookPdf,
-		CollectionsKindSongbookWebsite,
-		CollectionsKindWebsite,
-		CollectionsKindWikiCategory,
-		CollectionsKindWiki,
-		CollectionsKindYoutubeChannel,
-		CollectionsKindYoutubePlaylist,
-		CollectionsKindGoogleDocSongbook,
-		CollectionsKindBlog,
-		CollectionsKindArchivedSongbook,
-		CollectionsKindHostedDocument:
-		return true
-	}
-	return false
-}
-
 type ContactRequestsKind string
 
 const (
@@ -128,18 +111,6 @@ func (ns NullContactRequestsKind) Value() (driver.Value, error) {
 	return string(ns.ContactRequestsKind), nil
 }
 
-func (e ContactRequestsKind) Valid() bool {
-	switch e {
-	case ContactRequestsKindTakedown,
-		ContactRequestsKindOptOut,
-		ContactRequestsKindCorrection,
-		ContactRequestsKindLinkReport,
-		ContactRequestsKindGeneral:
-		return true
-	}
-	return false
-}
-
 type ContactRequestsStatus string
 
 const (
@@ -181,16 +152,6 @@ func (ns NullContactRequestsStatus) Value() (driver.Value, error) {
 		return nil, nil
 	}
 	return string(ns.ContactRequestsStatus), nil
-}
-
-func (e ContactRequestsStatus) Valid() bool {
-	switch e {
-	case ContactRequestsStatusOpen,
-		ContactRequestsStatusResolved,
-		ContactRequestsStatusDismissed:
-		return true
-	}
-	return false
 }
 
 type LinkAttachmentsRole string
@@ -245,25 +206,6 @@ func (ns NullLinkAttachmentsRole) Value() (driver.Value, error) {
 	return string(ns.LinkAttachmentsRole), nil
 }
 
-func (e LinkAttachmentsRole) Valid() bool {
-	switch e {
-	case LinkAttachmentsRoleOfficial,
-		LinkAttachmentsRoleLyrics,
-		LinkAttachmentsRoleText,
-		LinkAttachmentsRoleSheetMusic,
-		LinkAttachmentsRoleDanceInstructions,
-		LinkAttachmentsRoleTextSource,
-		LinkAttachmentsRoleTranslation,
-		LinkAttachmentsRolePerformance,
-		LinkAttachmentsRoleLicensingSource,
-		LinkAttachmentsRoleWebsite,
-		LinkAttachmentsRoleExternalProfile,
-		LinkAttachmentsRoleOther:
-		return true
-	}
-	return false
-}
-
 type LinksLiveness string
 
 const (
@@ -306,17 +248,6 @@ func (ns NullLinksLiveness) Value() (driver.Value, error) {
 		return nil, nil
 	}
 	return string(ns.LinksLiveness), nil
-}
-
-func (e LinksLiveness) Valid() bool {
-	switch e {
-	case LinksLivenessUnknown,
-		LinksLivenessOk,
-		LinksLivenessDead,
-		LinksLivenessBlocked:
-		return true
-	}
-	return false
 }
 
 type LinksPlaceType string
@@ -364,18 +295,6 @@ func (ns NullLinksPlaceType) Value() (driver.Value, error) {
 	return string(ns.LinksPlaceType), nil
 }
 
-func (e LinksPlaceType) Valid() bool {
-	switch e {
-	case LinksPlaceTypeRecordingPlatform,
-		LinksPlaceTypeStreaming,
-		LinksPlaceTypeAuthorSite,
-		LinksPlaceTypeCommunityArchive,
-		LinksPlaceTypeBook:
-		return true
-	}
-	return false
-}
-
 type PersonAliasesKind string
 
 const (
@@ -416,15 +335,6 @@ func (ns NullPersonAliasesKind) Value() (driver.Value, error) {
 		return nil, nil
 	}
 	return string(ns.PersonAliasesKind), nil
-}
-
-func (e PersonAliasesKind) Valid() bool {
-	switch e {
-	case PersonAliasesKindLegal,
-		PersonAliasesKindSca:
-		return true
-	}
-	return false
 }
 
 type PersonRolesRole string
@@ -475,21 +385,6 @@ func (ns NullPersonRolesRole) Value() (driver.Value, error) {
 	return string(ns.PersonRolesRole), nil
 }
 
-func (e PersonRolesRole) Valid() bool {
-	switch e {
-	case PersonRolesRoleSinger,
-		PersonRolesRoleSongwriter,
-		PersonRolesRoleMusician,
-		PersonRolesRoleInstrumentalist,
-		PersonRolesRoleStoryteller,
-		PersonRolesRolePoet,
-		PersonRolesRoleJester,
-		PersonRolesRoleDancer:
-		return true
-	}
-	return false
-}
-
 type PersonsKind string
 
 const (
@@ -533,16 +428,6 @@ func (ns NullPersonsKind) Value() (driver.Value, error) {
 	return string(ns.PersonsKind), nil
 }
 
-func (e PersonsKind) Valid() bool {
-	switch e {
-	case PersonsKindCommunityBard,
-		PersonsKindHistorical,
-		PersonsKindGroup:
-		return true
-	}
-	return false
-}
-
 type PersonsLicensingStatus string
 
 const (
@@ -583,15 +468,6 @@ func (ns NullPersonsLicensingStatus) Value() (driver.Value, error) {
 		return nil, nil
 	}
 	return string(ns.PersonsLicensingStatus), nil
-}
-
-func (e PersonsLicensingStatus) Valid() bool {
-	switch e {
-	case PersonsLicensingStatusKnown,
-		PersonsLicensingStatusUnknown:
-		return true
-	}
-	return false
 }
 
 type PersonsStatus string
@@ -637,16 +513,6 @@ func (ns NullPersonsStatus) Value() (driver.Value, error) {
 	return string(ns.PersonsStatus), nil
 }
 
-func (e PersonsStatus) Valid() bool {
-	switch e {
-	case PersonsStatusActive,
-		PersonsStatusDeceased,
-		PersonsStatusPrefersNoPage:
-		return true
-	}
-	return false
-}
-
 type PieceAliasesKind string
 
 const (
@@ -688,16 +554,6 @@ func (ns NullPieceAliasesKind) Value() (driver.Value, error) {
 		return nil, nil
 	}
 	return string(ns.PieceAliasesKind), nil
-}
-
-func (e PieceAliasesKind) Valid() bool {
-	switch e {
-	case PieceAliasesKindAltTitle,
-		PieceAliasesKindSubtitle,
-		PieceAliasesKindRedirect:
-		return true
-	}
-	return false
 }
 
 type PieceCreditsAttribution string
@@ -745,18 +601,6 @@ func (ns NullPieceCreditsAttribution) Value() (driver.Value, error) {
 	return string(ns.PieceCreditsAttribution), nil
 }
 
-func (e PieceCreditsAttribution) Valid() bool {
-	switch e {
-	case PieceCreditsAttributionNamed,
-		PieceCreditsAttributionTraditional,
-		PieceCreditsAttributionUnknown,
-		PieceCreditsAttributionAnonymous,
-		PieceCreditsAttributionVarious:
-		return true
-	}
-	return false
-}
-
 type PieceCreditsCertainty string
 
 const (
@@ -801,17 +645,6 @@ func (ns NullPieceCreditsCertainty) Value() (driver.Value, error) {
 	return string(ns.PieceCreditsCertainty), nil
 }
 
-func (e PieceCreditsCertainty) Valid() bool {
-	switch e {
-	case PieceCreditsCertaintyCertain,
-		PieceCreditsCertaintyProbable,
-		PieceCreditsCertaintyPossible,
-		PieceCreditsCertaintyDisputed:
-		return true
-	}
-	return false
-}
-
 type PieceCreditsRole string
 
 const (
@@ -854,17 +687,6 @@ func (ns NullPieceCreditsRole) Value() (driver.Value, error) {
 		return nil, nil
 	}
 	return string(ns.PieceCreditsRole), nil
-}
-
-func (e PieceCreditsRole) Valid() bool {
-	switch e {
-	case PieceCreditsRoleLyrics,
-		PieceCreditsRoleTune,
-		PieceCreditsRoleLyricsAndTune,
-		PieceCreditsRoleAuthor:
-		return true
-	}
-	return false
 }
 
 type PiecesConservationStatus string
@@ -912,18 +734,6 @@ func (ns NullPiecesConservationStatus) Value() (driver.Value, error) {
 	return string(ns.PiecesConservationStatus), nil
 }
 
-func (e PiecesConservationStatus) Valid() bool {
-	switch e {
-	case PiecesConservationStatusUnassessed,
-		PiecesConservationStatusLowRisk,
-		PiecesConservationStatusEndangered,
-		PiecesConservationStatusCriticallyEndangered,
-		PiecesConservationStatusRestricted:
-		return true
-	}
-	return false
-}
-
 type PiecesKind string
 
 const (
@@ -969,18 +779,6 @@ func (ns NullPiecesKind) Value() (driver.Value, error) {
 	return string(ns.PiecesKind), nil
 }
 
-func (e PiecesKind) Valid() bool {
-	switch e {
-	case PiecesKindSong,
-		PiecesKindPoem,
-		PiecesKindStory,
-		PiecesKindDanceMusic,
-		PiecesKindInstrumental:
-		return true
-	}
-	return false
-}
-
 type PiecesLicensingStatus string
 
 const (
@@ -1021,15 +819,6 @@ func (ns NullPiecesLicensingStatus) Value() (driver.Value, error) {
 		return nil, nil
 	}
 	return string(ns.PiecesLicensingStatus), nil
-}
-
-func (e PiecesLicensingStatus) Valid() bool {
-	switch e {
-	case PiecesLicensingStatusKnown,
-		PiecesLicensingStatusUnknown:
-		return true
-	}
-	return false
 }
 
 type RevisionsEntityType string
@@ -1077,18 +866,6 @@ func (ns NullRevisionsEntityType) Value() (driver.Value, error) {
 	return string(ns.RevisionsEntityType), nil
 }
 
-func (e RevisionsEntityType) Valid() bool {
-	switch e {
-	case RevisionsEntityTypePiece,
-		RevisionsEntityTypePerson,
-		RevisionsEntityTypeTerm,
-		RevisionsEntityTypeCollection,
-		RevisionsEntityTypeEvent:
-		return true
-	}
-	return false
-}
-
 type RevisionsSource string
 
 const (
@@ -1129,15 +906,6 @@ func (ns NullRevisionsSource) Value() (driver.Value, error) {
 		return nil, nil
 	}
 	return string(ns.RevisionsSource), nil
-}
-
-func (e RevisionsSource) Valid() bool {
-	switch e {
-	case RevisionsSourceUser,
-		RevisionsSourceImport:
-		return true
-	}
-	return false
 }
 
 type RevisionsStatus string
@@ -1182,17 +950,6 @@ func (ns NullRevisionsStatus) Value() (driver.Value, error) {
 		return nil, nil
 	}
 	return string(ns.RevisionsStatus), nil
-}
-
-func (e RevisionsStatus) Valid() bool {
-	switch e {
-	case RevisionsStatusPending,
-		RevisionsStatusApproved,
-		RevisionsStatusRejected,
-		RevisionsStatusWithdrawn:
-		return true
-	}
-	return false
 }
 
 type TermsFacet string
@@ -1243,21 +1000,6 @@ func (ns NullTermsFacet) Value() (driver.Value, error) {
 	return string(ns.TermsFacet), nil
 }
 
-func (e TermsFacet) Valid() bool {
-	switch e {
-	case TermsFacetMood,
-		TermsFacetTopic,
-		TermsFacetCulture,
-		TermsFacetLanguage,
-		TermsFacetLegendaria,
-		TermsFacetOrigin,
-		TermsFacetOther,
-		TermsFacetAffiliation:
-		return true
-	}
-	return false
-}
-
 type UsersRole string
 
 const (
@@ -1300,22 +1042,13 @@ func (ns NullUsersRole) Value() (driver.Value, error) {
 	return string(ns.UsersRole), nil
 }
 
-func (e UsersRole) Valid() bool {
-	switch e {
-	case UsersRoleContributor,
-		UsersRoleModerator:
-		return true
-	}
-	return false
-}
-
 type Collection struct {
 	ID                int64
 	Name              string
 	SortName          string
-	SortLetter        string
+	SortLetter        domain.Letter
 	Url               sql.NullString
-	Kind              CollectionsKind
+	Kind              domain.CollectionKind
 	DescriptionMd     sql.NullString
 	RegionTermID      sql.NullInt64
 	CurrentRevisionID sql.NullInt64
@@ -1351,10 +1084,10 @@ type Link struct {
 	Title            sql.NullString
 	Description      sql.NullString
 	Platform         sql.NullString
-	PlaceType        NullLinksPlaceType
+	PlaceType        *domain.LinkPlaceType
 	CollectionID     sql.NullInt64
 	Locator          sql.NullString
-	Liveness         LinksLiveness
+	Liveness         domain.Liveness
 	LivenessFailures uint8
 	LastCheckedAt    sql.NullTime
 	ArchivedUrl      sql.NullString
@@ -1367,7 +1100,7 @@ type LinkAttachment struct {
 	LinkID   int64
 	PieceID  sql.NullInt64
 	PersonID sql.NullInt64
-	Role     LinkAttachmentsRole
+	Role     domain.LinkRole
 	Position uint16
 }
 
@@ -1376,12 +1109,12 @@ type ListedPerson struct {
 	Slug              string
 	Name              string
 	SortName          string
-	SortLetter        string
-	Kind              PersonsKind
-	Status            PersonsStatus
+	SortLetter        domain.Letter
+	Kind              domain.PersonKind
+	Status            domain.PersonStatus
 	NotesMd           sql.NullString
 	LicensingNotesMd  sql.NullString
-	LicensingStatus   PersonsLicensingStatus
+	LicensingStatus   domain.LicensingStatus
 	IsStub            bool
 	CurrentRevisionID sql.NullInt64
 	LegacyWikiPageid  sql.NullInt32
@@ -1423,12 +1156,12 @@ type Person struct {
 	Slug              string
 	Name              string
 	SortName          string
-	SortLetter        string
-	Kind              PersonsKind
-	Status            PersonsStatus
+	SortLetter        domain.Letter
+	Kind              domain.PersonKind
+	Status            domain.PersonStatus
 	NotesMd           sql.NullString
 	LicensingNotesMd  sql.NullString
-	LicensingStatus   PersonsLicensingStatus
+	LicensingStatus   domain.LicensingStatus
 	IsStub            bool
 	CurrentRevisionID sql.NullInt64
 	LegacyWikiPageid  sql.NullInt32
@@ -1444,12 +1177,12 @@ type PersonAlias struct {
 	ID       int64
 	PersonID int64
 	Name     string
-	Kind     PersonAliasesKind
+	Kind     domain.PersonAliasKind
 }
 
 type PersonRole struct {
 	PersonID int64
-	Role     PersonRolesRole
+	Role     domain.PersonRole
 }
 
 type Piece struct {
@@ -1457,14 +1190,14 @@ type Piece struct {
 	Slug                  string
 	Title                 string
 	SortTitle             string
-	SortLetter            string
-	Kind                  PiecesKind
-	ConservationStatus    PiecesConservationStatus
+	SortLetter            domain.Letter
+	Kind                  domain.PieceKind
+	ConservationStatus    domain.ConservationStatus
 	IsStub                bool
 	NotesMd               sql.NullString
 	VersionNotesMd        sql.NullString
 	LicensingNotesMd      sql.NullString
-	LicensingStatus       PiecesLicensingStatus
+	LicensingStatus       domain.LicensingStatus
 	LegacyHadInlineLyrics bool
 	CurrentRevisionID     sql.NullInt64
 	LegacyWikiPageid      sql.NullInt32
@@ -1475,16 +1208,16 @@ type PieceAlias struct {
 	ID      int64
 	PieceID int64
 	Text    string
-	Kind    PieceAliasesKind
+	Kind    domain.PieceAliasKind
 }
 
 type PieceCredit struct {
 	ID          int64
 	PieceID     int64
 	PersonID    sql.NullInt64
-	Role        PieceCreditsRole
-	Attribution PieceCreditsAttribution
-	Certainty   PieceCreditsCertainty
+	Role        domain.CreditRole
+	Attribution domain.Attribution
+	Certainty   domain.Certainty
 	Position    uint16
 }
 
@@ -1499,13 +1232,13 @@ type PublicLinkAttachment struct {
 	LinkID   int64
 	PieceID  sql.NullInt64
 	PersonID sql.NullInt64
-	Role     LinkAttachmentsRole
+	Role     domain.LinkRole
 	Position uint16
 }
 
 type PublicTerm struct {
 	ID                   int64
-	Facet                TermsFacet
+	Facet                domain.Facet
 	Name                 string
 	DisplayName          string
 	Slug                 string
@@ -1520,12 +1253,12 @@ type PublicTerm struct {
 
 type Revision struct {
 	ID             int64
-	EntityType     RevisionsEntityType
+	EntityType     domain.EntityType
 	EntityID       sql.NullInt64
 	BaseRevisionID sql.NullInt64
 	AuthorUserID   sql.NullString
-	Source         RevisionsSource
-	Status         RevisionsStatus
+	Source         domain.RevisionSource
+	Status         domain.RevisionStatus
 	SnapshotJson   json.RawMessage
 	Summary        string
 	ReviewerUserID sql.NullString
@@ -1542,7 +1275,7 @@ type RevisionContributor struct {
 
 type Term struct {
 	ID                   int64
-	Facet                TermsFacet
+	Facet                domain.Facet
 	Name                 string
 	DisplayName          string
 	Slug                 string

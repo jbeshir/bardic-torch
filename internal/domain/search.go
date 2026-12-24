@@ -122,10 +122,15 @@ const LetterOther Letter = "0"
 
 var errInvalidLetter = errors.New("must be an upper-case letter from A to Z, or 0")
 
+// Valid reports whether l is one of the index's letters.
+func (l Letter) Valid() bool {
+	return l == LetterOther || (len(l) == 1 && l[0] >= 'A' && l[0] <= 'Z')
+}
+
 // ParseLetter returns the Letter s names: "A" to "Z", or "0".
 func ParseLetter(s string) (Letter, error) {
-	if s == string(LetterOther) || (len(s) == 1 && s[0] >= 'A' && s[0] <= 'Z') {
-		return Letter(s), nil
+	if l := Letter(s); l.Valid() {
+		return l, nil
 	}
 
 	return "", errInvalidLetter

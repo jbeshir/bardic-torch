@@ -11,7 +11,8 @@ import (
 // ListPublicEvents lists page of the public events, by name and ID, with how many there are in all.
 func (r *Repository) ListPublicEvents(ctx context.Context, page domain.Page) (domain.EventList, error) {
 	list := domain.EventList{Events: []domain.EventSummary{}}
-	err := r.readOnly(ctx, func(q *queries.Queries) error {
+	err := r.readOnly(ctx, func(tx queries.DBTX) error {
+		q := queries.New(tx)
 		rows, err := q.ListPublicEvents(ctx, queries.ListPublicEventsParams{Limit: page.Limit, Offset: page.Offset})
 		if err != nil {
 			return fmt.Errorf("fetching events: %w", err)
@@ -35,7 +36,8 @@ func (r *Repository) ListPublicEvents(ctx context.Context, page domain.Page) (do
 // datasources.ErrNotFound if no public event has the slug.
 func (r *Repository) GetPublicEvent(ctx context.Context, slug string) (domain.Event, error) {
 	var event domain.Event
-	err := r.readOnly(ctx, func(q *queries.Queries) error {
+	err := r.readOnly(ctx, func(tx queries.DBTX) error {
+		q := queries.New(tx)
 		var err error
 		event, err = loadEvent(ctx, q, slug)
 		return err
@@ -92,17 +94,16 @@ func loadEventPerformances(
 		return nil, err
 	}
 
-	return convertRows(rows, func(row queries.ListPublicEventPerformancesRow) (domain.EventPerformance, error) {
-		piece, err := optionalPieceSummary(creditNames, row.PieceSlug, row.PieceTitle, row.PieceKind,
-			row.PieceConservationStatus, row.PieceIsStub)
+	return convertRows(rows, func(row queries.ListPublicEventPerformancesRow) domain.EventPerformance {
 		return domain.EventPerformance{
 			Link: domain.PerformanceLink{
 				URL: row.Url, Title: stringPtr(row.Title), Platform: stringPtr(row.Platform),
 			},
-			Piece:               piece,
+			Piece: optionalPieceSummary(creditNames, row.PieceSlug, row.PieceTitle, row.PieceKind,
+				row.PieceConservationStatus, row.PieceIsStub),
 			Year:                int16Ptr(row.Year),
 			Performers:          performers[row.ID],
 			DescriptionVerbatim: row.DescriptionVerbatim,
-		}, err
-	})
+		}
+	}), nil
 }

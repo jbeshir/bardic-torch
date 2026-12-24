@@ -80,17 +80,14 @@ LEFT JOIN persons p ON p.id = c.person_id AND p.current_revision_id IS NOT NULL
 WHERE c.piece_id = ? AND (c.person_id IS NULL OR p.id IS NOT NULL)
 ORDER BY c.position, c.id;
 
--- ListPublicPieceLinks and ListPublicPersonLinks differ only in the attachment column, so that each uses its
--- (entity, position) index: a merged query with an OR of the two columns is planned as a scan of links. They must
--- select the same columns, which personLinkRows' conversion of one row type to the other checks at compile time.
-
--- name: ListPublicPieceLinks :many
+-- The attachments of the piece or the person that is not NULL.
+-- name: ListPublicLinks :many
 SELECT l.id, l.url, l.title, l.description, l.platform, l.place_type, c.id AS collection_id,
     c.name AS collection_name, l.locator, l.liveness, l.last_checked_at, l.archived_url, a.role
 FROM link_attachments a
 JOIN links l ON l.id = a.link_id
 LEFT JOIN collections c ON c.id = l.collection_id AND c.current_revision_id IS NOT NULL
-WHERE a.piece_id = ? AND NOT l.is_hidden
+WHERE (a.piece_id = sqlc.narg(piece_id) OR a.person_id = sqlc.narg(person_id)) AND NOT l.is_hidden
 ORDER BY a.position, l.id, a.id;
 
 -- name: ListPublicPiecePerformances :many
@@ -135,17 +132,6 @@ FROM person_affiliations pa
 JOIN public_terms t ON t.id = pa.term_id
 WHERE pa.person_id = ?
 ORDER BY t.position, t.display_name, t.id;
-
--- Identical to ListPublicPieceLinks but for the attachment column.
-
--- name: ListPublicPersonLinks :many
-SELECT l.id, l.url, l.title, l.description, l.platform, l.place_type, c.id AS collection_id,
-    c.name AS collection_name, l.locator, l.liveness, l.last_checked_at, l.archived_url, a.role
-FROM link_attachments a
-JOIN links l ON l.id = a.link_id
-LEFT JOIN collections c ON c.id = l.collection_id AND c.current_revision_id IS NOT NULL
-WHERE a.person_id = ? AND NOT l.is_hidden
-ORDER BY a.position, l.id, a.id;
 
 -- name: ListPublicPersonWorks :many
 SELECT c.role, c.certainty, p.slug, p.title, p.kind, p.conservation_status, p.is_stub
@@ -381,7 +367,7 @@ SELECT id, name, kind, url
 FROM collections
 WHERE current_revision_id IS NOT NULL
     AND (sqlc.arg(any_kind) OR kind IN (sqlc.slice('kinds')))
-    AND (sqlc.narg(letter) IS NULL OR sort_letter = sqlc.narg(letter))
+    AND (sqlc.arg(any_letter) OR sort_letter = sqlc.arg(letter))
 ORDER BY sort_name, id
 LIMIT ? OFFSET ?;
 

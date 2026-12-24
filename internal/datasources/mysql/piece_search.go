@@ -20,7 +20,7 @@ import (
 // Every statement runs in one read-only transaction, so the page and the counts agree.
 func (r *Repository) ListPublicPieces(ctx context.Context, query datasources.PieceQuery) (domain.PieceList, error) {
 	var list domain.PieceList
-	err := r.readOnlyTx(ctx, func(tx queries.DBTX) error {
+	err := r.readOnly(ctx, func(tx queries.DBTX) error {
 		var err error
 		list, err = searchPieces(ctx, tx, query)
 		return err
@@ -85,7 +85,7 @@ func (ps pieceSearch) from() *sqlbuilder.SelectBuilder {
 		sb.Where(sb.In("p.conservation_status", sqlbuilder.List(q.ConservationStatuses)))
 	}
 	if q.Letter != nil {
-		sb.Where(sb.EQ("p.sort_letter", string(*q.Letter)))
+		sb.Where(sb.EQ("p.sort_letter", *q.Letter))
 	}
 
 	return sb
@@ -100,14 +100,9 @@ func (ps pieceSearch) items(ctx context.Context, tx queries.DBTX) ([]domain.Piec
 	sb.OrderBy("p.sort_title", "p.id").Limit(int(ps.query.Page.Limit)).Offset(int(ps.query.Page.Offset))
 
 	pieces, err := selectRows(ctx, tx, "pieces", sb, func(rows *sql.Rows) (domain.PieceSummary, error) {
-		var slug, title string
-		var kind queries.PiecesKind
-		var status queries.PiecesConservationStatus
-		var isStub bool
-		if err := rows.Scan(&slug, &title, &kind, &status, &isStub); err != nil {
-			return domain.PieceSummary{}, err
-		}
-		return pieceSummary(nil, slug, title, kind, status, isStub)
+		var piece domain.PieceSummary
+		err := rows.Scan(&piece.Slug, &piece.Title, &piece.Kind, &piece.ConservationStatus, &piece.IsStub)
+		return piece, err
 	})
 	if err != nil {
 		return nil, err
@@ -144,13 +139,8 @@ func (ps pieceSearch) facets(ctx context.Context, tx queries.DBTX) (domain.Piece
 	}
 	facets.Kinds, err = selectRows(ctx, tx, "piece counts by kind", anyKind.countBy("p.kind"),
 		func(rows *sql.Rows) (domain.PieceKindCount, error) {
-			var kind queries.PiecesKind
 			var count domain.PieceKindCount
-			err := rows.Scan(&kind, &count.Count)
-			if err != nil {
-				return count, err
-			}
-			count.Kind, err = enumOf[domain.PieceKind](kind)
+			err := rows.Scan(&count.Kind, &count.Count)
 			return count, err
 		})
 	if err != nil {
@@ -159,13 +149,8 @@ func (ps pieceSearch) facets(ctx context.Context, tx queries.DBTX) (domain.Piece
 	facets.ConservationStatuses, err = selectRows(ctx, tx, "piece counts by conservation status",
 		anyStatus.countBy("p.conservation_status"),
 		func(rows *sql.Rows) (domain.ConservationStatusCount, error) {
-			var status queries.PiecesConservationStatus
 			var count domain.ConservationStatusCount
-			err := rows.Scan(&status, &count.Count)
-			if err != nil {
-				return count, err
-			}
-			count.ConservationStatus, err = enumOf[domain.ConservationStatus](status)
+			err := rows.Scan(&count.ConservationStatus, &count.Count)
 			return count, err
 		})
 	if err != nil {
@@ -205,7 +190,7 @@ func (ps pieceSearch) termCounts(ctx context.Context, tx queries.DBTX) ([]domain
 		anyOfFacet.groups = slices.Delete(slices.Clone(ps.groups), i, i+1)
 		sb := anyOfFacet.countByTerm()
 		facetCounts, err := selectRows(ctx, tx, "piece counts by term",
-			sb.Where(sb.EQ("t.facet", string(group.facet))), scanTermCount)
+			sb.Where(sb.EQ("t.facet", group.facet)), scanTermCount)
 		if err != nil {
 			return nil, err
 		}

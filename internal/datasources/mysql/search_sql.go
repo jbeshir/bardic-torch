@@ -64,24 +64,10 @@ func selectRows[T any](
 // errRelevanceWithoutSearch is returned for a list ordered by relevance with no search to be relevant to.
 var errRelevanceWithoutSearch = errors.New("relevance order needs a search")
 
-// letterCount returns the count of a stored sort letter, or an error if it is not one of the index's.
-func letterCount(letter string, count int64) (domain.LetterCount, error) {
-	parsed, err := domain.ParseLetter(letter)
-	if err != nil {
-		return domain.LetterCount{}, fmt.Errorf("sort letter [%s]: %w", letter, err)
-	}
-
-	return domain.LetterCount{Letter: parsed, Count: count}, nil
-}
-
 func scanLetterCount(rows *sql.Rows) (domain.LetterCount, error) {
-	var letter string
-	var count int64
-	if err := rows.Scan(&letter, &count); err != nil {
-		return domain.LetterCount{}, err
-	}
-
-	return letterCount(letter, count)
+	var count domain.LetterCount
+	err := rows.Scan(&count.Letter, &count.Count)
+	return count, err
 }
 
 // letterTotal returns how many of the counted entries a list filtered by letter, if it is set, holds.
@@ -121,12 +107,8 @@ func loadTermGroups(
 	found := make(map[string]bool, len(rows))
 	for _, row := range rows {
 		found[row.Slug] = true
-		facet, err := enumOf[domain.Facet](row.Facet)
-		if err != nil {
-			return nil, err
-		}
-		if len(groups) == 0 || groups[len(groups)-1].facet != facet {
-			groups = append(groups, termGroup{facet: facet})
+		if len(groups) == 0 || groups[len(groups)-1].facet != row.Facet {
+			groups = append(groups, termGroup{facet: row.Facet})
 		}
 		groups[len(groups)-1].ids = append(groups[len(groups)-1].ids, row.ID)
 	}

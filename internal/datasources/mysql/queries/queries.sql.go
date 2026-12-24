@@ -11,6 +11,8 @@ import (
 	"encoding/json"
 	"strings"
 	"time"
+
+	"github.com/jbeshir/bardic-torch/internal/domain"
 )
 
 const blockUser = `-- name: BlockUser :execrows
@@ -39,7 +41,7 @@ WHERE entity_type = ? AND entity_id = ? AND status = 'approved'
 `
 
 type CountApprovedRevisionsParams struct {
-	EntityType RevisionsEntityType
+	EntityType domain.EntityType
 	EntityID   sql.NullInt64
 }
 
@@ -77,11 +79,11 @@ ORDER BY sort_letter
 
 type CountPublicCollectionsByLetterParams struct {
 	AnyKind interface{}
-	Kinds   []CollectionsKind
+	Kinds   []domain.CollectionKind
 }
 
 type CountPublicCollectionsByLetterRow struct {
-	SortLetter string
+	SortLetter domain.Letter
 	Count      int64
 }
 
@@ -287,11 +289,11 @@ WHERE c.id = ? AND c.current_revision_id IS NOT NULL
 type GetPublicCollectionRow struct {
 	ID                int64
 	Name              string
-	Kind              CollectionsKind
+	Kind              domain.CollectionKind
 	Url               sql.NullString
 	DescriptionMd     sql.NullString
 	RegionSlug        sql.NullString
-	RegionFacet       NullTermsFacet
+	RegionFacet       *domain.Facet
 	RegionDisplayName sql.NullString
 	UpdatedAt         time.Time
 }
@@ -373,11 +375,11 @@ type GetPublicPersonRow struct {
 	ID               int64
 	Slug             string
 	Name             string
-	Kind             PersonsKind
-	Status           PersonsStatus
+	Kind             domain.PersonKind
+	Status           domain.PersonStatus
 	IsStub           bool
 	NotesMd          sql.NullString
-	LicensingStatus  PersonsLicensingStatus
+	LicensingStatus  domain.LicensingStatus
 	LicensingNotesMd sql.NullString
 	UpdatedAt        time.Time
 }
@@ -424,12 +426,12 @@ type GetPublicPieceRow struct {
 	ID                 int64
 	Slug               string
 	Title              string
-	Kind               PiecesKind
-	ConservationStatus PiecesConservationStatus
+	Kind               domain.PieceKind
+	ConservationStatus domain.ConservationStatus
 	IsStub             bool
 	NotesMd            sql.NullString
 	VersionNotesMd     sql.NullString
-	LicensingStatus    PiecesLicensingStatus
+	LicensingStatus    domain.LicensingStatus
 	LicensingNotesMd   sql.NullString
 	UpdatedAt          time.Time
 }
@@ -492,12 +494,12 @@ WHERE t.slug = ?
 type GetPublicTermRow struct {
 	ID                 int64
 	Slug               string
-	Facet              TermsFacet
+	Facet              domain.Facet
 	Name               string
 	DisplayName        string
 	DescriptionMd      sql.NullString
 	RelatedSlug        sql.NullString
-	RelatedFacet       NullTermsFacet
+	RelatedFacet       *domain.Facet
 	RelatedDisplayName sql.NullString
 	UpdatedAt          time.Time
 }
@@ -543,11 +545,11 @@ WHERE r.id = ?
 
 type GetRevisionRow struct {
 	ID                int64
-	EntityType        RevisionsEntityType
+	EntityType        domain.EntityType
 	EntityID          sql.NullInt64
 	BaseRevisionID    sql.NullInt64
-	Source            RevisionsSource
-	Status            RevisionsStatus
+	Source            domain.RevisionSource
+	Status            domain.RevisionStatus
 	Summary           string
 	CreatedAt         time.Time
 	SnapshotJson      json.RawMessage
@@ -622,7 +624,7 @@ LIMIT ? OFFSET ?
 `
 
 type ListApprovedRevisionsParams struct {
-	EntityType RevisionsEntityType
+	EntityType domain.EntityType
 	EntityID   sql.NullInt64
 	Limit      int32
 	Offset     int32
@@ -630,7 +632,7 @@ type ListApprovedRevisionsParams struct {
 
 type ListApprovedRevisionsRow struct {
 	ID                int64
-	Source            RevisionsSource
+	Source            domain.RevisionSource
 	Summary           string
 	CreatedAt         time.Time
 	AuthorDisplayName sql.NullString
@@ -724,7 +726,7 @@ type ListLinkAttachmentRolesRow struct {
 	LinkID   int64
 	PieceID  sql.NullInt64
 	PersonID sql.NullInt64
-	Role     LinkAttachmentsRole
+	Role     domain.LinkRole
 }
 
 func (q *Queries) ListLinkAttachmentRoles(ctx context.Context, linkIds []int64) ([]ListLinkAttachmentRolesRow, error) {
@@ -774,7 +776,7 @@ ORDER BY id
 
 type ListPersonAliasesRow struct {
 	Name string
-	Kind PersonAliasesKind
+	Kind domain.PersonAliasKind
 }
 
 func (q *Queries) ListPersonAliases(ctx context.Context, personID int64) ([]ListPersonAliasesRow, error) {
@@ -807,15 +809,15 @@ WHERE person_id = ?
 ORDER BY role
 `
 
-func (q *Queries) ListPersonRoles(ctx context.Context, personID int64) ([]PersonRolesRole, error) {
+func (q *Queries) ListPersonRoles(ctx context.Context, personID int64) ([]domain.PersonRole, error) {
 	rows, err := q.db.QueryContext(ctx, listPersonRoles, personID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []PersonRolesRole
+	var items []domain.PersonRole
 	for rows.Next() {
-		var role PersonRolesRole
+		var role domain.PersonRole
 		if err := rows.Scan(&role); err != nil {
 			return nil, err
 		}
@@ -839,7 +841,7 @@ ORDER BY id
 
 type ListPieceAliasesRow struct {
 	Text string
-	Kind PieceAliasesKind
+	Kind domain.PieceAliasKind
 }
 
 func (q *Queries) ListPieceAliases(ctx context.Context, pieceID int64) ([]ListPieceAliasesRow, error) {
@@ -946,14 +948,14 @@ type ListPublicCollectionCitationsRow struct {
 	SortKey                 string
 	PieceSlug               sql.NullString
 	PieceTitle              sql.NullString
-	PieceKind               NullPiecesKind
-	PieceConservationStatus NullPiecesConservationStatus
+	PieceKind               *domain.PieceKind
+	PieceConservationStatus *domain.ConservationStatus
 	PieceIsStub             sql.NullBool
 	PersonSlug              sql.NullString
 	PersonName              sql.NullString
-	PersonKind              NullPersonsKind
+	PersonKind              *domain.PersonKind
 	PersonIsStub            sql.NullBool
-	PersonStatus            NullPersonsStatus
+	PersonStatus            *domain.PersonStatus
 }
 
 // A collection's citations are its visible links, once per public piece or public person that each
@@ -1004,23 +1006,24 @@ SELECT id, name, kind, url
 FROM collections
 WHERE current_revision_id IS NOT NULL
     AND (? OR kind IN (/*SLICE:kinds*/?))
-    AND (? IS NULL OR sort_letter = ?)
+    AND (? OR sort_letter = ?)
 ORDER BY sort_name, id
 LIMIT ? OFFSET ?
 `
 
 type ListPublicCollectionsParams struct {
-	AnyKind interface{}
-	Kinds   []CollectionsKind
-	Letter  sql.NullString
-	Limit   int32
-	Offset  int32
+	AnyKind   interface{}
+	Kinds     []domain.CollectionKind
+	AnyLetter interface{}
+	Letter    domain.Letter
+	Limit     int32
+	Offset    int32
 }
 
 type ListPublicCollectionsRow struct {
 	ID   int64
 	Name string
-	Kind CollectionsKind
+	Kind domain.CollectionKind
 	Url  sql.NullString
 }
 
@@ -1036,7 +1039,7 @@ func (q *Queries) ListPublicCollections(ctx context.Context, arg ListPublicColle
 	} else {
 		query = strings.Replace(query, "/*SLICE:kinds*/?", "NULL", 1)
 	}
-	queryParams = append(queryParams, arg.Letter)
+	queryParams = append(queryParams, arg.AnyLetter)
 	queryParams = append(queryParams, arg.Letter)
 	queryParams = append(queryParams, arg.Limit)
 	queryParams = append(queryParams, arg.Offset)
@@ -1076,7 +1079,7 @@ WHERE id IN (/*SLICE:ids*/?) AND current_revision_id IS NOT NULL
 type ListPublicCollectionsByIDRow struct {
 	ID   int64
 	Name string
-	Kind CollectionsKind
+	Kind domain.CollectionKind
 	Url  sql.NullString
 }
 
@@ -1147,8 +1150,8 @@ type ListPublicEventPerformancesRow struct {
 	Platform                sql.NullString
 	PieceSlug               sql.NullString
 	PieceTitle              sql.NullString
-	PieceKind               NullPiecesKind
-	PieceConservationStatus NullPiecesConservationStatus
+	PieceKind               *domain.PieceKind
+	PieceConservationStatus *domain.ConservationStatus
 	PieceIsStub             sql.NullBool
 }
 
@@ -1276,6 +1279,75 @@ func (q *Queries) ListPublicEventsByID(ctx context.Context, ids []int64) ([]List
 	return items, nil
 }
 
+const listPublicLinks = `-- name: ListPublicLinks :many
+SELECT l.id, l.url, l.title, l.description, l.platform, l.place_type, c.id AS collection_id,
+    c.name AS collection_name, l.locator, l.liveness, l.last_checked_at, l.archived_url, a.role
+FROM link_attachments a
+JOIN links l ON l.id = a.link_id
+LEFT JOIN collections c ON c.id = l.collection_id AND c.current_revision_id IS NOT NULL
+WHERE (a.piece_id = ? OR a.person_id = ?) AND NOT l.is_hidden
+ORDER BY a.position, l.id, a.id
+`
+
+type ListPublicLinksParams struct {
+	PieceID  sql.NullInt64
+	PersonID sql.NullInt64
+}
+
+type ListPublicLinksRow struct {
+	ID             int64
+	Url            string
+	Title          sql.NullString
+	Description    sql.NullString
+	Platform       sql.NullString
+	PlaceType      *domain.LinkPlaceType
+	CollectionID   sql.NullInt64
+	CollectionName sql.NullString
+	Locator        sql.NullString
+	Liveness       domain.Liveness
+	LastCheckedAt  sql.NullTime
+	ArchivedUrl    sql.NullString
+	Role           domain.LinkRole
+}
+
+// The attachments of the piece or the person that is not NULL.
+func (q *Queries) ListPublicLinks(ctx context.Context, arg ListPublicLinksParams) ([]ListPublicLinksRow, error) {
+	rows, err := q.db.QueryContext(ctx, listPublicLinks, arg.PieceID, arg.PersonID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPublicLinksRow
+	for rows.Next() {
+		var i ListPublicLinksRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Url,
+			&i.Title,
+			&i.Description,
+			&i.Platform,
+			&i.PlaceType,
+			&i.CollectionID,
+			&i.CollectionName,
+			&i.Locator,
+			&i.Liveness,
+			&i.LastCheckedAt,
+			&i.ArchivedUrl,
+			&i.Role,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPublicNeedsWork = `-- name: ListPublicNeedsWork :many
 
 SELECT entity_type, slug, title, stub, unassessed, missing_licensing, dead_links
@@ -1352,9 +1424,9 @@ type ListPublicPerformersRow struct {
 	PerformanceID int64
 	Slug          string
 	Name          string
-	Kind          PersonsKind
+	Kind          domain.PersonKind
 	IsStub        bool
-	Status        PersonsStatus
+	Status        domain.PersonStatus
 }
 
 func (q *Queries) ListPublicPerformers(ctx context.Context, performanceIds []int64) ([]ListPublicPerformersRow, error) {
@@ -1407,7 +1479,7 @@ ORDER BY t.position, t.display_name, t.id
 
 type ListPublicPersonAffiliationsRow struct {
 	Slug        string
-	Facet       TermsFacet
+	Facet       domain.Facet
 	DisplayName string
 }
 
@@ -1421,71 +1493,6 @@ func (q *Queries) ListPublicPersonAffiliations(ctx context.Context, personID int
 	for rows.Next() {
 		var i ListPublicPersonAffiliationsRow
 		if err := rows.Scan(&i.Slug, &i.Facet, &i.DisplayName); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listPublicPersonLinks = `-- name: ListPublicPersonLinks :many
-
-SELECT l.id, l.url, l.title, l.description, l.platform, l.place_type, c.id AS collection_id,
-    c.name AS collection_name, l.locator, l.liveness, l.last_checked_at, l.archived_url, a.role
-FROM link_attachments a
-JOIN links l ON l.id = a.link_id
-LEFT JOIN collections c ON c.id = l.collection_id AND c.current_revision_id IS NOT NULL
-WHERE a.person_id = ? AND NOT l.is_hidden
-ORDER BY a.position, l.id, a.id
-`
-
-type ListPublicPersonLinksRow struct {
-	ID             int64
-	Url            string
-	Title          sql.NullString
-	Description    sql.NullString
-	Platform       sql.NullString
-	PlaceType      NullLinksPlaceType
-	CollectionID   sql.NullInt64
-	CollectionName sql.NullString
-	Locator        sql.NullString
-	Liveness       LinksLiveness
-	LastCheckedAt  sql.NullTime
-	ArchivedUrl    sql.NullString
-	Role           LinkAttachmentsRole
-}
-
-// Identical to ListPublicPieceLinks but for the attachment column.
-func (q *Queries) ListPublicPersonLinks(ctx context.Context, personID sql.NullInt64) ([]ListPublicPersonLinksRow, error) {
-	rows, err := q.db.QueryContext(ctx, listPublicPersonLinks, personID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListPublicPersonLinksRow
-	for rows.Next() {
-		var i ListPublicPersonLinksRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Url,
-			&i.Title,
-			&i.Description,
-			&i.Platform,
-			&i.PlaceType,
-			&i.CollectionID,
-			&i.CollectionName,
-			&i.Locator,
-			&i.Liveness,
-			&i.LastCheckedAt,
-			&i.ArchivedUrl,
-			&i.Role,
-		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1536,8 +1543,8 @@ type ListPublicPersonPerformancesRow struct {
 	Platform                sql.NullString
 	PieceSlug               sql.NullString
 	PieceTitle              sql.NullString
-	PieceKind               NullPiecesKind
-	PieceConservationStatus NullPiecesConservationStatus
+	PieceKind               *domain.PieceKind
+	PieceConservationStatus *domain.ConservationStatus
 	PieceIsStub             sql.NullBool
 	EventSlug               sql.NullString
 	EventName               sql.NullString
@@ -1597,12 +1604,12 @@ type ListPublicPersonWorksParams struct {
 }
 
 type ListPublicPersonWorksRow struct {
-	Role               PieceCreditsRole
-	Certainty          PieceCreditsCertainty
+	Role               domain.CreditRole
+	Certainty          domain.Certainty
 	Slug               string
 	Title              string
-	Kind               PiecesKind
-	ConservationStatus PiecesConservationStatus
+	Kind               domain.PieceKind
+	ConservationStatus domain.ConservationStatus
 	IsStub             bool
 }
 
@@ -1647,8 +1654,8 @@ type ListPublicPersonsByIDRow struct {
 	ID     int64
 	Slug   string
 	Name   string
-	Kind   PersonsKind
-	Status PersonsStatus
+	Kind   domain.PersonKind
+	Status domain.PersonStatus
 	IsStub bool
 }
 
@@ -1703,14 +1710,14 @@ ORDER BY c.position, c.id
 `
 
 type ListPublicPieceCreditsRow struct {
-	Role         PieceCreditsRole
-	Attribution  PieceCreditsAttribution
-	Certainty    PieceCreditsCertainty
+	Role         domain.CreditRole
+	Attribution  domain.Attribution
+	Certainty    domain.Certainty
 	PersonSlug   sql.NullString
 	PersonName   sql.NullString
-	PersonKind   NullPersonsKind
+	PersonKind   *domain.PersonKind
 	PersonIsStub sql.NullBool
-	PersonStatus NullPersonsStatus
+	PersonStatus *domain.PersonStatus
 }
 
 func (q *Queries) ListPublicPieceCredits(ctx context.Context, pieceID int64) ([]ListPublicPieceCreditsRow, error) {
@@ -1731,73 +1738,6 @@ func (q *Queries) ListPublicPieceCredits(ctx context.Context, pieceID int64) ([]
 			&i.PersonKind,
 			&i.PersonIsStub,
 			&i.PersonStatus,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listPublicPieceLinks = `-- name: ListPublicPieceLinks :many
-
-SELECT l.id, l.url, l.title, l.description, l.platform, l.place_type, c.id AS collection_id,
-    c.name AS collection_name, l.locator, l.liveness, l.last_checked_at, l.archived_url, a.role
-FROM link_attachments a
-JOIN links l ON l.id = a.link_id
-LEFT JOIN collections c ON c.id = l.collection_id AND c.current_revision_id IS NOT NULL
-WHERE a.piece_id = ? AND NOT l.is_hidden
-ORDER BY a.position, l.id, a.id
-`
-
-type ListPublicPieceLinksRow struct {
-	ID             int64
-	Url            string
-	Title          sql.NullString
-	Description    sql.NullString
-	Platform       sql.NullString
-	PlaceType      NullLinksPlaceType
-	CollectionID   sql.NullInt64
-	CollectionName sql.NullString
-	Locator        sql.NullString
-	Liveness       LinksLiveness
-	LastCheckedAt  sql.NullTime
-	ArchivedUrl    sql.NullString
-	Role           LinkAttachmentsRole
-}
-
-// ListPublicPieceLinks and ListPublicPersonLinks differ only in the attachment column, so that each uses its
-// (entity, position) index: a merged query with an OR of the two columns is planned as a scan of links. They must
-// select the same columns, which personLinkRows' conversion of one row type to the other checks at compile time.
-func (q *Queries) ListPublicPieceLinks(ctx context.Context, pieceID sql.NullInt64) ([]ListPublicPieceLinksRow, error) {
-	rows, err := q.db.QueryContext(ctx, listPublicPieceLinks, pieceID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListPublicPieceLinksRow
-	for rows.Next() {
-		var i ListPublicPieceLinksRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Url,
-			&i.Title,
-			&i.Description,
-			&i.Platform,
-			&i.PlaceType,
-			&i.CollectionID,
-			&i.CollectionName,
-			&i.Locator,
-			&i.Liveness,
-			&i.LastCheckedAt,
-			&i.ArchivedUrl,
-			&i.Role,
 		); err != nil {
 			return nil, err
 		}
@@ -1874,7 +1814,7 @@ ORDER BY t.facet, pt.position, t.id
 
 type ListPublicPieceTermsRow struct {
 	Slug        string
-	Facet       TermsFacet
+	Facet       domain.Facet
 	DisplayName string
 }
 
@@ -1912,8 +1852,8 @@ type ListPublicPiecesByIDRow struct {
 	ID                 int64
 	Slug               string
 	Title              string
-	Kind               PiecesKind
-	ConservationStatus PiecesConservationStatus
+	Kind               domain.PieceKind
+	ConservationStatus domain.ConservationStatus
 	IsStub             bool
 }
 
@@ -1968,7 +1908,7 @@ ORDER BY t.position, t.display_name, t.id
 type ListPublicTermChildrenRow struct {
 	ID          int64
 	Slug        string
-	Facet       TermsFacet
+	Facet       domain.Facet
 	DisplayName string
 }
 
@@ -2099,7 +2039,7 @@ type ListPublicTermPersonsParams struct {
 type ListPublicTermPersonsRow struct {
 	Slug   string
 	Name   string
-	Kind   PersonsKind
+	Kind   domain.PersonKind
 	IsStub bool
 }
 
@@ -2155,8 +2095,8 @@ type ListPublicTermPiecesParams struct {
 type ListPublicTermPiecesRow struct {
 	Slug               string
 	Title              string
-	Kind               PiecesKind
-	ConservationStatus PiecesConservationStatus
+	Kind               domain.PieceKind
+	ConservationStatus domain.ConservationStatus
 	IsStub             bool
 }
 
@@ -2198,13 +2138,13 @@ ORDER BY t.facet, t.position, t.display_name, t.id
 `
 
 type ListPublicTermsParams struct {
-	Facet NullTermsFacet
+	Facet *domain.Facet
 }
 
 type ListPublicTermsRow struct {
 	ID          int64
 	Slug        string
-	Facet       TermsFacet
+	Facet       domain.Facet
 	Name        string
 	DisplayName string
 	ParentSlug  sql.NullString
@@ -2249,7 +2189,7 @@ WHERE t.id IN (/*SLICE:ids*/?)
 type ListPublicTermsByIDRow struct {
 	ID          int64
 	Slug        string
-	Facet       TermsFacet
+	Facet       domain.Facet
 	DisplayName string
 }
 
@@ -2307,7 +2247,7 @@ type ListPublicTermsBySlugParams struct {
 type ListPublicTermsBySlugRow struct {
 	ID    int64
 	Slug  string
-	Facet TermsFacet
+	Facet domain.Facet
 }
 
 func (q *Queries) ListPublicTermsBySlug(ctx context.Context, arg ListPublicTermsBySlugParams) ([]ListPublicTermsBySlugRow, error) {
@@ -2400,7 +2340,7 @@ ORDER BY ta.depth DESC
 
 type ListTermAncestorsRow struct {
 	Slug        string
-	Facet       TermsFacet
+	Facet       domain.Facet
 	DisplayName string
 }
 

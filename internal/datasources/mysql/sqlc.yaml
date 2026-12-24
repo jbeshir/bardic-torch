@@ -7,11 +7,73 @@ sql:
       go:
         package: "queries"
         out: "queries"
-        # Valid lets the catalogue reads reject an ENUM value this release does not know (one a newer release
-        # wrote before a rollback) with an error instead of serving it.
-        emit_enum_valid_method: true
         # IDs are int64 everywhere, as sqlc already makes nullable ones. Auto-increment never passes its range.
         overrides:
           - db_type: "bigint"
             unsigned: true
             go_type: "int64"
+          # ENUM columns are the domain's types, whose Scan rejects a value this release does not know. The db_type of
+          # a column is its table and name. One that a LEFT JOIN, sqlc.narg or the column makes nullable is a pointer.
+          - db_type: "collections_kind"
+            go_type: {import: "github.com/jbeshir/bardic-torch/internal/domain", type: "CollectionKind"}
+          - db_type: "link_attachments_role"
+            go_type: {import: "github.com/jbeshir/bardic-torch/internal/domain", type: "LinkRole"}
+          - db_type: "links_liveness"
+            go_type: {import: "github.com/jbeshir/bardic-torch/internal/domain", type: "Liveness"}
+          - db_type: "links_place_type"
+            go_type: {import: "github.com/jbeshir/bardic-torch/internal/domain", type: "LinkPlaceType"}
+          - db_type: "links_place_type"
+            nullable: true
+            go_type: {import: "github.com/jbeshir/bardic-torch/internal/domain", type: "LinkPlaceType", pointer: true}
+          - db_type: "person_aliases_kind"
+            go_type: {import: "github.com/jbeshir/bardic-torch/internal/domain", type: "PersonAliasKind"}
+          - db_type: "person_roles_role"
+            go_type: {import: "github.com/jbeshir/bardic-torch/internal/domain", type: "PersonRole"}
+          - db_type: "persons_kind"
+            go_type: {import: "github.com/jbeshir/bardic-torch/internal/domain", type: "PersonKind"}
+          - db_type: "persons_kind"
+            nullable: true
+            go_type: {import: "github.com/jbeshir/bardic-torch/internal/domain", type: "PersonKind", pointer: true}
+          - db_type: "persons_licensing_status"
+            go_type: {import: "github.com/jbeshir/bardic-torch/internal/domain", type: "LicensingStatus"}
+          - db_type: "persons_status"
+            go_type: {import: "github.com/jbeshir/bardic-torch/internal/domain", type: "PersonStatus"}
+          - db_type: "persons_status"
+            nullable: true
+            go_type: {import: "github.com/jbeshir/bardic-torch/internal/domain", type: "PersonStatus", pointer: true}
+          - db_type: "piece_aliases_kind"
+            go_type: {import: "github.com/jbeshir/bardic-torch/internal/domain", type: "PieceAliasKind"}
+          - db_type: "piece_credits_attribution"
+            go_type: {import: "github.com/jbeshir/bardic-torch/internal/domain", type: "Attribution"}
+          - db_type: "piece_credits_certainty"
+            go_type: {import: "github.com/jbeshir/bardic-torch/internal/domain", type: "Certainty"}
+          - db_type: "piece_credits_role"
+            go_type: {import: "github.com/jbeshir/bardic-torch/internal/domain", type: "CreditRole"}
+          - db_type: "pieces_conservation_status"
+            go_type: {import: "github.com/jbeshir/bardic-torch/internal/domain", type: "ConservationStatus"}
+          - db_type: "pieces_conservation_status"
+            nullable: true
+            go_type: {import: "github.com/jbeshir/bardic-torch/internal/domain", type: "ConservationStatus", pointer: true}
+          - db_type: "pieces_kind"
+            go_type: {import: "github.com/jbeshir/bardic-torch/internal/domain", type: "PieceKind"}
+          - db_type: "pieces_kind"
+            nullable: true
+            go_type: {import: "github.com/jbeshir/bardic-torch/internal/domain", type: "PieceKind", pointer: true}
+          - db_type: "pieces_licensing_status"
+            go_type: {import: "github.com/jbeshir/bardic-torch/internal/domain", type: "LicensingStatus"}
+          - db_type: "revisions_entity_type"
+            go_type: {import: "github.com/jbeshir/bardic-torch/internal/domain", type: "EntityType"}
+          - db_type: "revisions_source"
+            go_type: {import: "github.com/jbeshir/bardic-torch/internal/domain", type: "RevisionSource"}
+          - db_type: "revisions_status"
+            go_type: {import: "github.com/jbeshir/bardic-torch/internal/domain", type: "RevisionStatus"}
+          - db_type: "revisions_status"
+            nullable: true
+            go_type: {import: "github.com/jbeshir/bardic-torch/internal/domain", type: "RevisionStatus", pointer: true}
+          - db_type: "terms_facet"
+            go_type: {import: "github.com/jbeshir/bardic-torch/internal/domain", type: "Facet"}
+          - db_type: "terms_facet"
+            nullable: true
+            go_type: {import: "github.com/jbeshir/bardic-torch/internal/domain", type: "Facet", pointer: true}
+          - column: "*.sort_letter"
+            go_type: {import: "github.com/jbeshir/bardic-torch/internal/domain", type: "Letter"}

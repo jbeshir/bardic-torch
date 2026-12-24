@@ -12,7 +12,7 @@ import (
 // RunSlowSearch runs, in a read-only transaction of db, a SELECT that takes far longer than the connections'
 // execution time limit, as the searches run theirs.
 func RunSlowSearch(ctx context.Context, db *sql.DB) error {
-	return New(db).readOnlyTx(ctx, func(tx queries.DBTX) error {
+	return New(db).readOnly(ctx, func(tx queries.DBTX) error {
 		sb := sqlbuilder.MySQL.NewSelectBuilder()
 		sb.Select("COUNT(*)").
 			From("information_schema.columns a", "information_schema.columns b", "information_schema.columns c")

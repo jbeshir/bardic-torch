@@ -22,7 +22,7 @@ func (r *Repository) ListPublicPersons(
 	ctx context.Context, query datasources.PersonQuery,
 ) (domain.PersonList, error) {
 	var list domain.PersonList
-	err := r.readOnlyTx(ctx, func(tx queries.DBTX) error {
+	err := r.readOnly(ctx, func(tx queries.DBTX) error {
 		var err error
 		list, err = searchPersons(ctx, tx, query)
 		return err
@@ -86,7 +86,7 @@ func (ps personSearch) from() *sqlbuilder.SelectBuilder {
 		sb.Where(sb.In("p.kind", sqlbuilder.List(q.Kinds)))
 	}
 	if q.Stub != nil {
-		sb.Where("(p.is_stub OR " + sb.EQ("p.status", string(domain.PersonStatusPrefersNoPage)) + ") = " + sb.Var(*q.Stub))
+		sb.Where("(p.is_stub OR " + sb.EQ("p.status", domain.PersonStatusPrefersNoPage) + ") = " + sb.Var(*q.Stub))
 	}
 	if len(q.Roles) > 0 || len(ps.affiliationIDs) > 0 {
 		sb.Where("p.id IN (SELECT id FROM listed_persons)")
@@ -101,7 +101,7 @@ func (ps personSearch) from() *sqlbuilder.SelectBuilder {
 		sb.Where(sb.Exists(taggedWith("person_affiliations", "person_id", ps.affiliationIDs)))
 	}
 	if q.Letter != nil {
-		sb.Where(sb.EQ("p.sort_letter", string(*q.Letter)))
+		sb.Where(sb.EQ("p.sort_letter", *q.Letter))
 	}
 
 	return sb
@@ -116,16 +116,10 @@ func (ps personSearch) items(ctx context.Context, tx queries.DBTX) ([]domain.Per
 	sb.OrderBy("p.sort_name", "p.id").Limit(int(ps.query.Page.Limit)).Offset(int(ps.query.Page.Offset))
 
 	return selectRows(ctx, tx, "persons", sb, func(rows *sql.Rows) (domain.PersonSummary, error) {
-		var slug, name string
-		var kind queries.PersonsKind
-		var status queries.PersonsStatus
-		var isStub bool
-		if err := rows.Scan(&slug, &name, &kind, &status, &isStub); err != nil {
-			return domain.PersonSummary{}, err
-		}
-		person, err := personSummary(slug, name, kind, isStub, status)
-		// The list shows a person who prefers no page as a stub, but links to them.
-		person.NoLink = false
+		var person domain.PersonSummary
+		var status domain.PersonStatus
+		err := rows.Scan(&person.Slug, &person.Name, &person.Kind, &status, &person.IsStub)
+		person.IsStub = domain.PersonIsStub(person.IsStub, status)
 		return person, err
 	})
 }

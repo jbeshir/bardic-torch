@@ -20,7 +20,8 @@ func (r *Repository) ListPublicNeedsWork(
 	}
 
 	var list domain.NeedsWorkList
-	err := r.readOnly(ctx, func(q *queries.Queries) error {
+	err := r.readOnly(ctx, func(tx queries.DBTX) error {
+		q := queries.New(tx)
 		rows, err := q.ListPublicNeedsWork(ctx, params)
 		if err != nil {
 			return fmt.Errorf("fetching entries: %w", err)
