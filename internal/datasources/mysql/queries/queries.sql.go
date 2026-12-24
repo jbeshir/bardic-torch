@@ -97,6 +97,37 @@ func (q *Queries) CountPublicEvents(ctx context.Context) (int64, error) {
 	return count, err
 }
 
+const countPublicNeedsWork = `-- name: CountPublicNeedsWork :one
+SELECT
+    COUNT(*) AS total,
+    CAST(COALESCE(SUM(stub), 0) AS SIGNED) AS stub,
+    CAST(COALESCE(SUM(unassessed), 0) AS SIGNED) AS unassessed,
+    CAST(COALESCE(SUM(missing_licensing), 0) AS SIGNED) AS missing_licensing,
+    CAST(COALESCE(SUM(dead_links), 0) AS SIGNED) AS dead_links
+FROM needs_work
+`
+
+type CountPublicNeedsWorkRow struct {
+	Total            int64
+	Stub             int64
+	Unassessed       int64
+	MissingLicensing int64
+	DeadLinks        int64
+}
+
+func (q *Queries) CountPublicNeedsWork(ctx context.Context) (CountPublicNeedsWorkRow, error) {
+	row := q.db.QueryRowContext(ctx, countPublicNeedsWork)
+	var i CountPublicNeedsWorkRow
+	err := row.Scan(
+		&i.Total,
+		&i.Stub,
+		&i.Unassessed,
+		&i.MissingLicensing,
+		&i.DeadLinks,
+	)
+	return i, err
+}
+
 const countPublicPersonPerformances = `-- name: CountPublicPersonPerformances :one
 SELECT COUNT(*)
 FROM performances perf
@@ -1112,6 +1143,70 @@ func (q *Queries) ListPublicEventsByID(ctx context.Context, ids []uint64) ([]Lis
 	for rows.Next() {
 		var i ListPublicEventsByIDRow
 		if err := rows.Scan(&i.ID, &i.Slug, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPublicNeedsWork = `-- name: ListPublicNeedsWork :many
+
+SELECT entity_type, slug, title, stub, unassessed, missing_licensing, dead_links
+FROM needs_work
+WHERE CASE ?
+    WHEN '' THEN TRUE
+    WHEN 'stub' THEN stub
+    WHEN 'unassessed' THEN unassessed
+    WHEN 'missing_licensing' THEN missing_licensing
+    WHEN 'dead_links' THEN dead_links
+    ELSE FALSE
+END
+ORDER BY entity_type = 'person', sort_key, id
+LIMIT ? OFFSET ?
+`
+
+type ListPublicNeedsWorkParams struct {
+	Reason interface{}
+	Limit  int32
+	Offset int32
+}
+
+type ListPublicNeedsWorkRow struct {
+	EntityType       string
+	Slug             string
+	Title            string
+	Stub             bool
+	Unassessed       bool
+	MissingLicensing sql.NullBool
+	DeadLinks        sql.NullBool
+}
+
+// An empty reason lists the entries needing work for any reason.
+func (q *Queries) ListPublicNeedsWork(ctx context.Context, arg ListPublicNeedsWorkParams) ([]ListPublicNeedsWorkRow, error) {
+	rows, err := q.db.QueryContext(ctx, listPublicNeedsWork, arg.Reason, arg.Limit, arg.Offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPublicNeedsWorkRow
+	for rows.Next() {
+		var i ListPublicNeedsWorkRow
+		if err := rows.Scan(
+			&i.EntityType,
+			&i.Slug,
+			&i.Title,
+			&i.Stub,
+			&i.Unassessed,
+			&i.MissingLicensing,
+			&i.DeadLinks,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

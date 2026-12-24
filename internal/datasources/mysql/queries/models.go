@@ -1388,6 +1388,18 @@ type ListedPerson struct {
 	LegacyTitle       sql.NullString
 }
 
+type NeedsWork struct {
+	EntityType       string
+	ID               uint64
+	Slug             string
+	Title            string
+	SortKey          string
+	Stub             bool
+	Unassessed       bool
+	MissingLicensing sql.NullBool
+	DeadLinks        sql.NullBool
+}
+
 type Performance struct {
 	ID                  uint64
 	LinkID              uint64

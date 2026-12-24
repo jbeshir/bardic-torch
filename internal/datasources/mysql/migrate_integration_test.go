@@ -28,7 +28,7 @@ var migratedTables = []string{
 }
 
 // migratedViews are the views the migrations create.
-var migratedViews = []string{"public_terms", "listed_persons", "public_link_attachments"}
+var migratedViews = []string{"public_terms", "listed_persons", "public_link_attachments", "needs_work"}
 
 func TestMigrations_UpDownUp(t *testing.T) {
 	t.Parallel()
@@ -206,6 +206,7 @@ var viewReads = map[string]string{
 	"public_terms":            "SELECT * FROM public_terms LIMIT 0",
 	"listed_persons":          "SELECT * FROM listed_persons LIMIT 0",
 	"public_link_attachments": "SELECT * FROM public_link_attachments LIMIT 0",
+	"needs_work":              "SELECT * FROM needs_work LIMIT 0",
 }
 
 // TestMigrations_DroppedViewColumnBreaksReads pins the MySQL behaviour that migration 009 and DEPLOY.md warn of:

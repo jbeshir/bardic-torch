@@ -380,10 +380,10 @@ before it:
 - Never edit a migration that has been deployed; add a new one.
 - **Enum growth and snapshots**: add a new `ENUM` value in a release before any release uses it, and remove values
   over two releases. Snapshot document fields follow PLAN §4.2.
-- **Views** (`public_terms`, `listed_persons`, `public_link_attachments`) fix their columns when created, so a
-  migration that adds a needed column, or drops or renames a column a view selects, recreates the views in the
-  same migration (a stale view makes every read using it fail with error 1356). `TestMigrations_UpDownUp` reads
-  every view after migrating up.
+- **Views** (`public_terms`, `listed_persons`, `public_link_attachments`, `needs_work`) fix their columns when
+  created, so a migration that adds a needed column, or drops or renames a column a view selects, recreates the
+  views in the same migration (a stale view makes every read using it fail with error 1356).
+  `TestMigrations_UpDownUp` reads every view after migrating up.
 
 ### The normalized URL invariant
 

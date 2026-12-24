@@ -369,6 +369,31 @@ WHERE perf.event_id = ? AND NOT l.is_hidden
     AND (perf.piece_id IS NULL OR p.current_revision_id IS NOT NULL)
     AND EXISTS (SELECT 1 FROM public_link_attachments a WHERE a.link_id = perf.link_id);
 
+-- An empty reason lists the entries needing work for any reason.
+
+-- name: ListPublicNeedsWork :many
+SELECT entity_type, slug, title, stub, unassessed, missing_licensing, dead_links
+FROM needs_work
+WHERE CASE sqlc.arg(reason)
+    WHEN '' THEN TRUE
+    WHEN 'stub' THEN stub
+    WHEN 'unassessed' THEN unassessed
+    WHEN 'missing_licensing' THEN missing_licensing
+    WHEN 'dead_links' THEN dead_links
+    ELSE FALSE
+END
+ORDER BY entity_type = 'person', sort_key, id
+LIMIT ? OFFSET ?;
+
+-- name: CountPublicNeedsWork :one
+SELECT
+    COUNT(*) AS total,
+    CAST(COALESCE(SUM(stub), 0) AS SIGNED) AS stub,
+    CAST(COALESCE(SUM(unassessed), 0) AS SIGNED) AS unassessed,
+    CAST(COALESCE(SUM(missing_licensing), 0) AS SIGNED) AS missing_licensing,
+    CAST(COALESCE(SUM(dead_links), 0) AS SIGNED) AS dead_links
+FROM needs_work;
+
 -- ============================================
 -- Catalogue: public history and revisions
 --
