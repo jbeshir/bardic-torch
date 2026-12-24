@@ -72,8 +72,8 @@ graph TD
 ```
 
 The public catalogue reads are registered outside the authentication middleware, so they answer every request as
-an anonymous one. Faceted piece, person and collection lists are built in Go from fixed SQL fragments (sqlc cannot
-express optional filters) and use InnoDB FULLTEXT for `q`. Every `SELECT` the API runs
+an anonymous one. Queries are written in sqlc, except the piece and person searches, whose filters and sorting vary by request:
+those are built with [go-sqlbuilder](https://github.com/huandu/go-sqlbuilder) and use InnoDB FULLTEXT for `q`. Every `SELECT` the API runs
 is capped by a session `max_execution_time` of 2 s (see [docs/DEPLOY.md](docs/DEPLOY.md)); a list the server
 stops for that answers 500 `internal`.
 

@@ -11,15 +11,13 @@ import (
 )
 
 // ListPublicCollections lists one page of the public collections matching query, by sort name and ID, with
-// the total and the letter counts, in two statements in one read-only transaction.
+// the total and the letter counts, in one read-only transaction.
 func (r *Repository) ListPublicCollections(
 	ctx context.Context, query datasources.CollectionQuery,
 ) (domain.CollectionList, error) {
 	var list domain.CollectionList
 	err := r.readOnly(ctx, func(c *catalogueReader) error {
-		list = domain.CollectionList{Collections: c.collectionListItems(ctx, collectionListItemsStatement(query))}
-		counts := c.letterListCounts(ctx, "collection counts", collectionListCountsStatement(query))
-		list.Total, list.Letters = counts.total, counts.letters
+		list = c.collectionList(ctx, query)
 		return c.err
 	})
 	if err != nil {
@@ -29,57 +27,33 @@ func (r *Repository) ListPublicCollections(
 	return list, nil
 }
 
-// writeCollectionListWith writes the WITH clause defining candidates: every public collection of the query's
-// kinds, with a letter_match column if the query has a letter.
-func writeCollectionListWith(s *statement, query datasources.CollectionQuery) {
-	s.write("WITH candidates AS (SELECT col.id, col.name, col.sort_name, col.sort_letter, col.kind, col.url")
-	writeLetterMatch(s, "col.sort_letter", query.Letter)
-	s.write(" FROM collections col WHERE col.current_revision_id IS NOT NULL")
-	if len(query.Kinds) > 0 {
-		s.write(" AND col.kind IN (")
-		list(s, query.Kinds)
-		s.write(")")
+func (c *catalogueReader) collectionList(
+	ctx context.Context, query datasources.CollectionQuery,
+) domain.CollectionList {
+	kinds := make([]queries.CollectionsKind, 0, len(query.Kinds))
+	for _, kind := range query.Kinds {
+		kinds = append(kinds, queries.CollectionsKind(kind))
 	}
-	s.write(")")
-}
-
-// collectionListItemsStatement selects the page of matching collections: (id, name, kind, url), by sort name and
-// ID.
-func collectionListItemsStatement(query datasources.CollectionQuery) *statement {
-	s := &statement{}
-	writeCollectionListWith(s, query)
-	s.write(" SELECT ", executionTimeHint, " c.id, c.name, c.kind, c.url FROM candidates c WHERE TRUE")
+	anyKind := len(kinds) == 0
+	var letter sql.NullString
 	if query.Letter != nil {
-		s.write(" AND c.", letterMatch)
+		letter = sql.NullString{String: string(*query.Letter), Valid: true}
 	}
-	s.write(" ORDER BY c.sort_name, c.id")
-	writePage(s, query.Page)
 
-	return s
-}
+	list := domain.CollectionList{Collections: []domain.CollectionSummary{}}
+	for _, row := range fetch(ctx, c, "collections", c.q.ListPublicCollections, queries.ListPublicCollectionsParams{
+		AnyKind: anyKind, Kinds: kinds, Letter: letter, Limit: query.Page.Limit, Offset: query.Page.Offset,
+	}) {
+		list.Collections = append(list.Collections, c.collectionSummary(c.signedID(row.ID), row.Name, row.Kind, row.Url))
+	}
 
-// collectionListCountsStatement selects the total and the letter counts of the matching collections.
-func collectionListCountsStatement(query datasources.CollectionQuery) *statement {
-	s := &statement{}
-	writeCollectionListWith(s, query)
-	writeLetterListCounts(s, query.Letter != nil)
+	var counts []valueCount
+	for _, row := range fetch(ctx, c, "collection counts", c.q.CountPublicCollectionsByLetter,
+		queries.CountPublicCollectionsByLetterParams{AnyKind: anyKind, Kinds: kinds}) {
+		counts = append(counts, valueCount{value: row.SortLetter, n: row.Count})
+	}
+	list.Letters = c.letterCounts(counts)
+	list.Total = letterTotal(list.Letters, query.Letter)
 
-	return s
-}
-
-func (c *catalogueReader) collectionListItems(ctx context.Context, s *statement) []domain.CollectionSummary {
-	collections := []domain.CollectionSummary{}
-	c.query(ctx, "collections", s, func(scan func(dest ...any) error) error {
-		var id uint64
-		var name string
-		var kind queries.CollectionsKind
-		var url sql.NullString
-		if err := scan(&id, &name, &kind, &url); err != nil {
-			return err
-		}
-		collections = append(collections, c.collectionSummary(c.signedID(id), name, kind, url))
-		return nil
-	})
-
-	return collections
+	return list
 }

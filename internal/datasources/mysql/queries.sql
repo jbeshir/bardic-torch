@@ -369,6 +369,29 @@ WHERE perf.event_id = ? AND NOT l.is_hidden
     AND (perf.piece_id IS NULL OR p.current_revision_id IS NOT NULL)
     AND EXISTS (SELECT 1 FROM public_link_attachments a WHERE a.link_id = perf.link_id);
 
+-- name: ListPublicTermsBySlug :many
+SELECT t.id, t.slug, t.facet
+FROM public_terms t
+WHERE t.slug IN (sqlc.slice('slugs'))
+    AND IF(sqlc.arg(affiliations), t.facet = 'affiliation', t.facet <> 'affiliation')
+ORDER BY t.facet, t.id;
+
+-- name: ListPublicCollections :many
+SELECT id, name, kind, url
+FROM collections
+WHERE current_revision_id IS NOT NULL
+    AND (sqlc.arg(any_kind) OR kind IN (sqlc.slice('kinds')))
+    AND (sqlc.narg(letter) IS NULL OR sort_letter = sqlc.narg(letter))
+ORDER BY sort_name, id
+LIMIT ? OFFSET ?;
+
+-- name: CountPublicCollectionsByLetter :many
+SELECT sort_letter, COUNT(*) AS count
+FROM collections
+WHERE current_revision_id IS NOT NULL AND (sqlc.arg(any_kind) OR kind IN (sqlc.slice('kinds')))
+GROUP BY sort_letter
+ORDER BY sort_letter;
+
 -- An empty reason lists the entries needing work for any reason.
 
 -- name: ListPublicNeedsWork :many

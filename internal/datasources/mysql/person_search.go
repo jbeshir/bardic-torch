@@ -2,7 +2,10 @@ package mysql
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
+
+	"github.com/huandu/go-sqlbuilder"
 
 	"github.com/jbeshir/bardic-torch/internal/datasources"
 	"github.com/jbeshir/bardic-torch/internal/datasources/mysql/queries"
@@ -14,8 +17,7 @@ import (
 // affiliation filter. An affiliation slug that no public affiliation term has gives a
 // datasources.UnknownTermError.
 //
-// It runs at most three statements in one read-only transaction: the affiliation's resolution (only if the
-// search has one), the page of persons, and the counts. See personSearch.
+// Every statement runs in one read-only transaction, so the page and the counts agree.
 func (r *Repository) ListPublicPersons(
 	ctx context.Context, query datasources.PersonQuery,
 ) (domain.PersonList, error) {
@@ -39,144 +41,90 @@ func (c *catalogueReader) personList(ctx context.Context, query datasources.Pers
 
 	search := personSearch{query: query}
 	if query.AffiliationSlug != nil {
-		groups := c.termGroups(ctx, []string{*query.AffiliationSlug}, affiliationTermFacets)
+		groups := c.termGroups(ctx, []string{*query.AffiliationSlug}, true)
 		if c.err != nil {
 			return domain.PersonList{}
 		}
-		// The slug names one term, so it resolves to one group of one ID.
-		search.affiliationID = &groups[0].ids[0]
+		// The slug names one term, so it resolves to one group.
+		search.affiliationIDs = groups[0].ids
 	}
 
-	list := domain.PersonList{Persons: c.personSearchItems(ctx, search.itemsStatement())}
-	counts := c.letterListCounts(ctx, "person counts", search.countsStatement())
-	list.Total, list.Letters = counts.total, counts.letters
+	list := domain.PersonList{Persons: c.personSearchItems(ctx, search), Letters: c.personLetterCounts(ctx, search)}
+	list.Total = letterTotal(list.Letters, query.Letter)
 
 	return list
 }
 
-// personSearch builds the statements of a person search whose affiliation, if any, is resolved to
-// affiliationID.
-//
-// Both statements start with the same WITH clause. If the search has a query, matched(person_id, score) holds
-// every person whose name, or an alias, matches it, with the best score of those matches; aliases of
-// persons who prefer no page are not searched. Alias matches score by MATCH over the alias names, like name
-// matches. candidates holds every public person matching every filter
-// but the letter, with a letter_match column if the search has a letter.
+// personSearch is a person search whose affiliation, if any, is resolved to affiliationIDs.
 type personSearch struct {
-	query         datasources.PersonQuery
-	affiliationID *uint64
+	query          datasources.PersonQuery
+	affiliationIDs []uint64
 }
 
-// Fragments of the person search statements.
-const (
-	personMatched sqlFragment = "matched AS (SELECT hits.person_id, MAX(hits.score) AS score FROM (" +
-		"SELECT p.id AS person_id, "
-	personAliasMatched sqlFragment = " UNION ALL SELECT a.person_id, "
-	personAliasFrom    sqlFragment = " FROM person_aliases a JOIN listed_persons ap ON ap.id = a.person_id " +
-		"WHERE "
-	personMatchedEnd sqlFragment = ") hits GROUP BY hits.person_id), "
-	personCandidates sqlFragment = "candidates AS (SELECT p.id, p.slug, p.name, p.sort_name, p.sort_letter, " +
-		"p.kind, p.status, p.is_stub"
-	personListed  sqlFragment = " AND EXISTS (SELECT 1 FROM listed_persons lp WHERE lp.id = p.id)"
-	personHasRole sqlFragment = " AND EXISTS (SELECT 1 FROM person_roles r " +
-		"WHERE r.person_id = p.id AND r.role IN ("
-	personAffiliated sqlFragment = " AND EXISTS (SELECT 1 FROM person_affiliations pa " +
-		"JOIN term_ancestors ta ON ta.descendant_id = pa.term_id" + publicDescendantJoin +
-		" WHERE pa.person_id = p.id AND ta.ancestor_id = "
-	personItemsSelect sqlFragment = " SELECT " + executionTimeHint +
-		" c.slug, c.name, c.kind, c.status, c.is_stub FROM candidates c WHERE TRUE"
-)
-
-// writeWith writes the WITH clause defining matched, if the search has a query, and candidates.
-func (ps personSearch) writeWith(s *statement) {
+// from returns a SELECT, without its columns, of the persons p matching every filter of the search. If the search
+// has a query, m.score is how well the person's name or an alias matches it. The aliases of persons who prefer no
+// page are not searched.
+func (ps personSearch) from() *sqlbuilder.SelectBuilder {
 	q := ps.query
-	s.write("WITH ")
+	sb := sqlbuilder.MySQL.NewSelectBuilder()
+	sb.From("persons p").Where("p.current_revision_id IS NOT NULL")
 	if q.Search != nil {
-		s.write(personMatched)
-		writeMatch(s, *q.Search, "p.name", "p.name", " FROM persons p WHERE ")
-		s.write(personAliasMatched)
-		writeMatch(s, *q.Search, "a.name", "a.name", personAliasFrom)
-		s.write(personMatchedEnd)
+		matched := matching(*q.Search,
+			searchedText{table: "persons n", id: "n.id", columns: "n.name", prefixColumn: "n.name"},
+			searchedText{table: "person_aliases a JOIN listed_persons ap ON ap.id = a.person_id", id: "a.person_id",
+				columns: "a.name", prefixColumn: "a.name"})
+		sb.Join(sb.BuilderAs(matched, "m"), "m.id = p.id")
 	}
-
-	s.write(personCandidates)
-	if q.Search != nil {
-		s.write(", m.score")
-	}
-	writeLetterMatch(s, "p.sort_letter", q.Letter)
-	s.write(" FROM persons p")
-	if q.Search != nil {
-		s.write(" JOIN matched m ON m.person_id = p.id")
-	}
-	s.write(" WHERE p.current_revision_id IS NOT NULL")
 	if len(q.Kinds) > 0 {
-		s.write(" AND p.kind IN (")
-		list(s, q.Kinds)
-		s.write(")")
+		sb.Where(sb.In("p.kind", sqlbuilder.List(q.Kinds)))
 	}
 	if q.Stub != nil {
-		s.write(" AND (p.is_stub OR p.status = ")
-		s.arg(domain.PersonStatusPrefersNoPage)
-		s.write(") = ")
-		s.arg(*q.Stub)
+		sb.Where("(p.is_stub OR " + sb.EQ("p.status", string(domain.PersonStatusPrefersNoPage)) + ") = " + sb.Var(*q.Stub))
+	}
+	if len(q.Roles) > 0 || len(ps.affiliationIDs) > 0 {
+		sb.Where("p.id IN (SELECT id FROM listed_persons)")
 	}
 	if len(q.Roles) > 0 {
-		s.write(personListed, personHasRole)
-		list(s, q.Roles)
-		s.write("))")
+		roles := sqlbuilder.MySQL.NewSelectBuilder()
+		roles.Select("1").From("person_roles r").
+			Where("r.person_id = p.id", roles.In("r.role", sqlbuilder.List(q.Roles)))
+		sb.Where(sb.Exists(roles))
 	}
-	if ps.affiliationID != nil {
-		s.write(personListed, personAffiliated)
-		s.arg(*ps.affiliationID)
-		s.write(")")
+	if len(ps.affiliationIDs) > 0 {
+		sb.Where(sb.Exists(taggedWith("person_affiliations", "person_id", ps.affiliationIDs)))
 	}
-	s.write(")")
+	if q.Letter != nil {
+		sb.Where(sb.EQ("p.sort_letter", string(*q.Letter)))
+	}
+
+	return sb
 }
 
-// itemsStatement selects the page of matching persons: (slug, name, kind, status, is_stub), ordered by score if
-// by relevance, then sort name and ID.
-func (ps personSearch) itemsStatement() *statement {
-	s := &statement{}
-	ps.writeWith(s)
-	s.write(personItemsSelect)
-	if ps.query.Letter != nil {
-		s.write(" AND c.", letterMatch)
+// personSearchItems returns the page of matching persons, by score if by relevance, then sort name and ID.
+func (c *catalogueReader) personSearchItems(ctx context.Context, search personSearch) []domain.PersonSummary {
+	sb := search.from().Select("p.slug", "p.name", "p.kind", "p.status", "p.is_stub")
+	if search.query.Sort == domain.PersonSortRelevance {
+		sb.OrderBy("m.score DESC")
 	}
-	s.write(" ORDER BY ")
-	switch ps.query.Sort {
-	case domain.PersonSortRelevance:
-		s.write("c.score DESC, ")
-	case domain.PersonSortName:
-	}
-	s.write("c.sort_name, c.id")
-	writePage(s, ps.query.Page)
+	sb.OrderBy("p.sort_name", "p.id").Limit(int(search.query.Page.Limit)).Offset(int(search.query.Page.Offset))
 
-	return s
-}
-
-// countsStatement selects the total and the letter counts of the search.
-func (ps personSearch) countsStatement() *statement {
-	s := &statement{}
-	ps.writeWith(s)
-	writeLetterListCounts(s, ps.query.Letter != nil)
-
-	return s
-}
-
-func (c *catalogueReader) personSearchItems(ctx context.Context, s *statement) []domain.PersonSummary {
-	persons := []domain.PersonSummary{}
-	c.query(ctx, "persons", s, func(scan func(dest ...any) error) error {
+	return selectRows(ctx, c, "persons", sb, func(rows *sql.Rows) (domain.PersonSummary, error) {
 		var slug, name string
 		var kind queries.PersonsKind
 		var status queries.PersonsStatus
 		var isStub bool
-		if err := scan(&slug, &name, &kind, &status, &isStub); err != nil {
-			return err
+		if err := rows.Scan(&slug, &name, &kind, &status, &isStub); err != nil {
+			return domain.PersonSummary{}, err
 		}
-		persons = append(persons, domain.PersonSummary{Slug: slug, Name: name, Kind: enumOf[domain.PersonKind](c, kind),
-			IsStub: domain.PersonIsStub(isStub, enumOf[domain.PersonStatus](c, status))})
-		return nil
+		return domain.PersonSummary{Slug: slug, Name: name, Kind: enumOf[domain.PersonKind](c, kind),
+			IsStub: domain.PersonIsStub(isStub, enumOf[domain.PersonStatus](c, status))}, nil
 	})
+}
 
-	return persons
+// personLetterCounts counts the matching persons by sort letter, ignoring the search's letter.
+func (c *catalogueReader) personLetterCounts(ctx context.Context, search personSearch) []domain.LetterCount {
+	search.query.Letter = nil
+	sb := search.from().Select("p.sort_letter", "COUNT(*)").GroupBy("p.sort_letter").OrderBy("p.sort_letter")
+
+	return c.letterCounts(selectRows(ctx, c, "person counts", sb, scanValueCount))
 }

@@ -67,6 +67,58 @@ func (q *Queries) CountPublicCollectionCitations(ctx context.Context, collection
 	return count, err
 }
 
+const countPublicCollectionsByLetter = `-- name: CountPublicCollectionsByLetter :many
+SELECT sort_letter, COUNT(*) AS count
+FROM collections
+WHERE current_revision_id IS NOT NULL AND (? OR kind IN (/*SLICE:kinds*/?))
+GROUP BY sort_letter
+ORDER BY sort_letter
+`
+
+type CountPublicCollectionsByLetterParams struct {
+	AnyKind interface{}
+	Kinds   []CollectionsKind
+}
+
+type CountPublicCollectionsByLetterRow struct {
+	SortLetter string
+	Count      int64
+}
+
+func (q *Queries) CountPublicCollectionsByLetter(ctx context.Context, arg CountPublicCollectionsByLetterParams) ([]CountPublicCollectionsByLetterRow, error) {
+	query := countPublicCollectionsByLetter
+	var queryParams []interface{}
+	queryParams = append(queryParams, arg.AnyKind)
+	if len(arg.Kinds) > 0 {
+		for _, v := range arg.Kinds {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:kinds*/?", strings.Repeat(",?", len(arg.Kinds))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:kinds*/?", "NULL", 1)
+	}
+	rows, err := q.db.QueryContext(ctx, query, queryParams...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CountPublicCollectionsByLetterRow
+	for rows.Next() {
+		var i CountPublicCollectionsByLetterRow
+		if err := rows.Scan(&i.SortLetter, &i.Count); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const countPublicEventPerformances = `-- name: CountPublicEventPerformances :one
 SELECT COUNT(*)
 FROM performances perf
@@ -933,6 +985,74 @@ func (q *Queries) ListPublicCollectionCitations(ctx context.Context, arg ListPub
 			&i.PersonKind,
 			&i.PersonIsStub,
 			&i.PersonStatus,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPublicCollections = `-- name: ListPublicCollections :many
+SELECT id, name, kind, url
+FROM collections
+WHERE current_revision_id IS NOT NULL
+    AND (? OR kind IN (/*SLICE:kinds*/?))
+    AND (? IS NULL OR sort_letter = ?)
+ORDER BY sort_name, id
+LIMIT ? OFFSET ?
+`
+
+type ListPublicCollectionsParams struct {
+	AnyKind interface{}
+	Kinds   []CollectionsKind
+	Letter  sql.NullString
+	Limit   int32
+	Offset  int32
+}
+
+type ListPublicCollectionsRow struct {
+	ID   uint64
+	Name string
+	Kind CollectionsKind
+	Url  sql.NullString
+}
+
+func (q *Queries) ListPublicCollections(ctx context.Context, arg ListPublicCollectionsParams) ([]ListPublicCollectionsRow, error) {
+	query := listPublicCollections
+	var queryParams []interface{}
+	queryParams = append(queryParams, arg.AnyKind)
+	if len(arg.Kinds) > 0 {
+		for _, v := range arg.Kinds {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:kinds*/?", strings.Repeat(",?", len(arg.Kinds))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:kinds*/?", "NULL", 1)
+	}
+	queryParams = append(queryParams, arg.Letter)
+	queryParams = append(queryParams, arg.Letter)
+	queryParams = append(queryParams, arg.Limit)
+	queryParams = append(queryParams, arg.Offset)
+	rows, err := q.db.QueryContext(ctx, query, queryParams...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPublicCollectionsRow
+	for rows.Next() {
+		var i ListPublicCollectionsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Kind,
+			&i.Url,
 		); err != nil {
 			return nil, err
 		}
@@ -2158,6 +2278,59 @@ func (q *Queries) ListPublicTermsByID(ctx context.Context, ids []uint64) ([]List
 			&i.Facet,
 			&i.DisplayName,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPublicTermsBySlug = `-- name: ListPublicTermsBySlug :many
+SELECT t.id, t.slug, t.facet
+FROM public_terms t
+WHERE t.slug IN (/*SLICE:slugs*/?)
+    AND IF(?, t.facet = 'affiliation', t.facet <> 'affiliation')
+ORDER BY t.facet, t.id
+`
+
+type ListPublicTermsBySlugParams struct {
+	Slugs        []string
+	Affiliations interface{}
+}
+
+type ListPublicTermsBySlugRow struct {
+	ID    uint64
+	Slug  string
+	Facet TermsFacet
+}
+
+func (q *Queries) ListPublicTermsBySlug(ctx context.Context, arg ListPublicTermsBySlugParams) ([]ListPublicTermsBySlugRow, error) {
+	query := listPublicTermsBySlug
+	var queryParams []interface{}
+	if len(arg.Slugs) > 0 {
+		for _, v := range arg.Slugs {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:slugs*/?", strings.Repeat(",?", len(arg.Slugs))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:slugs*/?", "NULL", 1)
+	}
+	queryParams = append(queryParams, arg.Affiliations)
+	rows, err := q.db.QueryContext(ctx, query, queryParams...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPublicTermsBySlugRow
+	for rows.Next() {
+		var i ListPublicTermsBySlugRow
+		if err := rows.Scan(&i.ID, &i.Slug, &i.Facet); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

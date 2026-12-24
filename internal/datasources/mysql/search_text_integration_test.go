@@ -109,14 +109,14 @@ func TestRepository_ListPublicPieces_Text(t *testing.T) {
 	t.Run("after_rebuild", check)
 }
 
-// TestSearchStatements_ExecutionTimeLimit checks that the hint every search statement carries has the server stop
-// a statement after its limit, and that the error is reported as datasources.ErrQueryTimeout.
-func TestSearchStatements_ExecutionTimeLimit(t *testing.T) {
+// TestSearch_ExecutionTimeLimit checks that the server stops a search after the connection's limit, and that the
+// error is reported as datasources.ErrQueryTimeout.
+func TestSearch_ExecutionTimeLimit(t *testing.T) {
 	t.Parallel()
 
 	db, _ := searches.Get(t)
 	start := time.Now()
-	err := mysql.RunSlowStatementWithHint(t.Context(), db)
+	err := mysql.RunSlowSearch(t.Context(), db)
 	require.ErrorIs(t, err, datasources.ErrQueryTimeout)
 	assert.Less(t, time.Since(start), 10*time.Second)
 }

@@ -3,23 +3,22 @@ package mysql
 import (
 	"context"
 	"database/sql"
+
+	"github.com/huandu/go-sqlbuilder"
 )
 
-// RunSlowStatementWithHint runs, in a read-only transaction of db, a SELECT that takes far longer than the
-// search statements' execution time limit, carrying their hint, through the runner the searches use.
-func RunSlowStatementWithHint(ctx context.Context, db *sql.DB) error {
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	s := &statement{}
-	s.write("SELECT ", executionTimeHint, " COUNT(*) FROM information_schema.columns a, "+
-		"information_schema.columns b, information_schema.columns c")
-
-	return txRunner(tx)(ctx, s, func(scan func(dest ...any) error) error {
-		var n int64
-		return scan(&n)
+// RunSlowSearch runs, in a read-only transaction of db, a SELECT that takes far longer than the connections'
+// execution time limit, as the searches run theirs.
+func RunSlowSearch(ctx context.Context, db *sql.DB) error {
+	return New(db).readOnly(ctx, func(c *catalogueReader) error {
+		sb := sqlbuilder.MySQL.NewSelectBuilder()
+		sb.Select("COUNT(*)").
+			From("information_schema.columns a", "information_schema.columns b", "information_schema.columns c")
+		selectRows(ctx, c, "slow search", sb, func(rows *sql.Rows) (int64, error) {
+			var n int64
+			err := rows.Scan(&n)
+			return n, err
+		})
+		return c.err
 	})
 }
