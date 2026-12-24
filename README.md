@@ -59,7 +59,7 @@ graph TD
 
 ### Prerequisites
 
-- Go 1.27.4+ (`GOTOOLCHAIN=auto` fetches it)
+- Go 1.27.5+ (`GOTOOLCHAIN=auto` fetches it)
 - podman (or docker, with `CONTAINER_ENGINE=docker`) for the development MySQL
 - Make
 
